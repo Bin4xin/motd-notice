@@ -71,10 +71,11 @@ git -c user.name="Osama B Clark" -c user.email="57884471+Bin4xin@users.noreply.g
 ## 提交前检查
 
 1. `make` 零警告；
-2. 跑一遍 [01-SKILL.md](./01-SKILL.md) 里的冒烟清单；
-3. `git status --short` 确认改动范围与提交信息里的范围一致；
-4. 未跟踪的新文件要 `git add`，否则不会进提交；
-5. `build/`、`*.o`、`/motdhelp` 已被 `.gitignore` 忽略，不要提交。
+2. 跑一遍 [01-SKILL.md](./01-SKILL.md) 里的冒烟清单（`make check`）；
+3. 动了写入路径（`add` / `done` / `list` 落盘、锁、序号）再加跑 `sudo make e2e`；
+4. `git status --short` 确认改动范围与提交信息里的范围一致；
+5. 未跟踪的新文件要 `git add`，否则不会进提交；
+6. `build/`、`*.o`、`/motdhelp` 已被 `.gitignore` 忽略，不要提交。
 
 ## 红线
 
@@ -92,5 +93,4 @@ git -c user.name="Osama B Clark" -c user.email="57884471+Bin4xin@users.noreply.g
 
 - 分支命名与分支保护；
 - PR 流程、PR 模板、review 与合并策略（squash / merge / rebase）；
-- 版本号与 tag 规则（`PROG_VERSION` 目前是 `1.0.0`）；
-- 是否把 `add` / `done` / `list` 的 stdout 消息也改成跟随 `-l`。
+- 版本号与 tag 规则（`PROG_VERSION` 目前是 `1.0.0`）。
