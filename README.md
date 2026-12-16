@@ -20,7 +20,7 @@
 │   ├── motdhelp.c           帮助文案与中英消息输出（-l / --lang）
 │   └── motdhelp.h           帮助模块接口 + 两边共用的路径与上限常量
 ├── tests/
-│   ├── lib.sh               两个测试脚本共用的小工具（run / expect / 汇总）
+│   ├── lib.sh               两个测试脚本共用的小工具（run / runenv / expect / 汇总）
 │   ├── smoke.sh             冒烟清单（make check；只读，不写系统文件）
 │   └── e2e-root.sh          写入路径端到端自检（sudo make e2e；备份后原样恢复）
 ├── docs/
@@ -30,7 +30,7 @@
 └── files/
     ├── 00-header            SENTINEL 欢迎横幅（替换 Ubuntu 默认 ASCII 艺术）
     ├── banner.conf          横幅文案配置（安装为 /etc/motd-notice/banner.conf）
-    ├── 45-notice            横幅入口：仅 exec motdctl render
+    ├── 45-notice            横幅入口：exec motdctl render（可按 BANNER_LANG 传 -l）
     ├── motd-collect.service systemd 单元（root 运行 collect）
     ├── motd-collect.timer   每 15 分钟触发一次
     └── motd-notice.conf     tmpfiles.d：开机重建 /run/motd-state
@@ -134,10 +134,31 @@ motdctl -l cn help add        # 只要中文的 add 页面
 （`已添加待办` / `已完成待办` / `（没有待办）` / 损坏行提示）都是中英各一份格式串，
 按当前语言输出（默认双语时中英各一行）。
 
-`list` 的标签同理，但只在**显式 `-l eng`** 时换成英文
-（`[overdue]` / `[today]` / `[this week]` / `[later]`）；
-默认与 `-l cn` 保持 `[逾期]` / `[今天]` / `[本周]` / `[稍后]`，与横幅「待办」区一致。
-横幅本身（`render` / `show`）仍是中文。
+### 横幅与 `list` 标签的语言
+
+横幅（`render` / `show`）与 `list` 的标签**没有「双语」这一档**，只出中文或英文，
+按下面的优先级取第一个能定下来的：
+
+| 优先级 | 来源 | 说明 |
+|---|---|---|
+| 1 | `-l cn` / `-l eng` | 显式指定，最高 |
+| 2 | `MOTD_NOTICE_LANG=cn\|eng` | 其它取值一律忽略，继续往下看 |
+| 3 | 本机 locale | `LC_ALL` → `LC_MESSAGES` → `LANG` 取第一个非空值；`zh*` 中文、`en*` 英文 |
+| 4 | 兜底 | 中文（`C`、`POSIX`、未知语言，以及 pam_motd 的 `env -i` 登录路径） |
+
+* 区块标题、条目文案、状态行、相对时间（`2 小时前` / `2 h ago`）全部跟着走；
+* `list` 的标签与横幅「待办」区永远同一套：`[逾期] / [今天] / [本周] / [稍后]`
+  或 `[overdue] / [today] / [this week] / [later]`；
+* 消息（`motdhelp_msg`）不受影响：没给 `-l` 时仍然是中英各一行。
+
+登录路径由 pam_motd 用 `env -i` 调起，读不到 locale，所以**登录横幅默认仍是中文**。
+要在登录横幅上固定语言，在 `/etc/motd-notice/banner.conf` 里写一行：
+
+```sh
+BANNER_LANG="eng"    # 或 "cn"；其它取值忽略
+```
+
+`45-notice` 读到之后会把它当作 `-l` 传给 `motdctl render`。
 
 `add` / `done` / `list` / `collect` / `render` / `show` 六个子命令都有独立页面：
 
@@ -179,13 +200,16 @@ cc -O2 -Wall -Wextra -std=c11 -DMOTDHELP_STANDALONE -o motdhelp src/motdhelp.c
 ## 自检
 
 ```sh
-make check      # 冒烟清单 30 条：只读，不写任何系统文件，root 下也安全
-sudo make e2e   # 写入路径端到端：collect / add / list / done / 损坏行 / render / 定时器
+make check      # 冒烟清单 40 条：只读，不写任何系统文件，root 下也安全
+sudo make e2e   # 写入路径端到端 37 条：collect / add / list / done / 损坏行 / 横幅语言 / render / 定时器
 ```
 
-`make check` 的用例全部停在参数校验阶段（非法日期、非法优先级、缺参数），
-不会碰 `todo.list`；两个脚本都可以指到别的二进制上跑：
+`make check` 的用例全部停在参数校验阶段（非法日期、非法优先级、缺参数）或只读子命令
+（`list` / `show`），不会碰 `todo.list`；两个脚本都可以指到别的二进制上跑：
 `sh tests/smoke.sh /usr/local/bin/motdctl`。
+
+横幅语言相关的用例用 `runenv` 显式给环境（`LC_ALL=` / `LANG=` / `MOTD_NOTICE_LANG=`），
+不依赖跑测试时机器上碰巧是什么 locale。
 
 `sudo make e2e` 会真实读写 `/etc/motd-notice/todo.list` 与 `/var/lib/motd-notice/last-seen`：
 先整份备份（含权限与属主），结束（成功、失败、中断）时原样恢复，
@@ -285,6 +309,7 @@ BANNER_TITLE="..."          # 主标题
 BANNER_FOR="..."            # 信息行
 BANNER_CONTACT="..."        # 联系方式
 BANNER_WARNING="..."        # 底部警告
+BANNER_LANG="cn"            # 通知面板语言：cn 或 eng（不写则登录横幅固定中文）
 ```
 
 注释掉某一行即表示使用默认值。横幅同样遵守 `NO_COLOR` / `TERM=dumb`。
@@ -379,7 +404,8 @@ env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
 * `TERM` 一定是空的 → 颜色判定必须"没有 TERM 就按支持颜色处理"；
 * `NO_COLOR` 也读不到 → 登录路径下无法关闭颜色，只能手动跑
   `NO_COLOR=1 motdctl render`；
-* 脚本里不能依赖 `LANG`、`LC_*` 等变量。
+* `LANG` / `LC_*` / `MOTD_NOTICE_LANG` 也读不到 → 横幅语言落到兜底的**中文**；
+  想在登录横幅上换语言，只能走 `banner.conf` 里的 `BANNER_LANG`（由 `45-notice` 传 `-l`）。
 
 ## 安全
 
