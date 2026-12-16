@@ -109,8 +109,8 @@ fi
 
 # ---- list：排序与标签 ------------------------------------------------
 
-run list
-expect "list：exit 0，列出 4 条" 0 out "+ 1." "+ 4." "~err"
+run list -l cn
+expect "list -l cn：exit 0，列出 4 条" 0 out "+ 1." "+ 4." "~err"
 
 l1=$(sed -n 1p "$TMP/out")
 l2=$(sed -n 2p "$TMP/out")
@@ -134,6 +134,34 @@ expect "list -l eng：英文标签，无中文提示" 0 out "+[overdue]" "+[toda
 
 run list -l cn
 expect "list -l cn：中文标签，无英文提示" 0 out "+[逾期]" "+[稍后]" "-[overdue]" "-note:" "~err"
+
+# 标签跟随横幅语言: -l > MOTD_NOTICE_LANG > locale > 中文
+
+runenv LC_ALL= LC_MESSAGES= LANG=en_US.UTF-8 -- list
+expect "list（LANG=en_US）：英文标签" 0 out "+[overdue]" "+[today]" "-[逾期]" "-[今天]" "~err"
+
+runenv LANG=en_US.UTF-8 MOTD_NOTICE_LANG=cn -- list
+expect "list（MOTD_NOTICE_LANG=cn 压过 locale）：中文标签" 0 out "+[逾期]" "-[overdue]" "~err"
+
+runenv LANG=zh_CN.UTF-8 MOTD_NOTICE_LANG=eng -- list
+expect "list（MOTD_NOTICE_LANG=eng 压过 locale）：英文标签" 0 out "+[overdue]" "-[逾期]" "~err"
+
+runenv LANG=zh_CN.UTF-8 MOTD_NOTICE_LANG=cn -- list -l eng
+expect "list（-l eng 压过 MOTD_NOTICE_LANG）：英文标签" 0 out "+[overdue]" "-[逾期]" "~err"
+
+runenv -i -- list
+expect "list（env -i，登录路径）：回退中文标签" 0 out "+[逾期]" "-[overdue]" "~err"
+
+# ---- 横幅语言（show 只读，不碰 last-seen）----------------------------
+
+runenv NO_COLOR=1 LC_ALL= LC_MESSAGES= LANG=en_US.UTF-8 -- show
+expect "show（LANG=en_US）：英文横幅 + 英文标签" 0 out "+(" "+[overdue]" "+Todo" "-（" "-[逾期]" "-需要处理" "-有变化" "-待办" "~err"
+
+runenv NO_COLOR=1 LC_ALL= LC_MESSAGES= LANG=zh_CN.UTF-8 -- show
+expect "show（LANG=zh_CN）：中文横幅 + 中文标签" 0 out "+（" "+[逾期]" "+待办" "-[overdue]" "-Todo" "-Needs attention" "-Changes" "~err"
+
+runenv NO_COLOR=1 LANG=en_US.UTF-8 MOTD_NOTICE_LANG=cn -- show -l eng
+expect "show（-l eng 压过 MOTD_NOTICE_LANG）：英文横幅" 0 out "+(" "+[overdue]" "-（" "-[逾期]" "~err"
 
 # ---- done ------------------------------------------------------------
 
