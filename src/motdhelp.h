@@ -44,8 +44,10 @@ lang_t motdhelp_lang(void);
  * 返回删掉之后的 argc（argv 原地重排，并以 NULL 结尾）; -l 缺参数时返回 -1。
  * 非法值不报错退出，回退默认的中英双语。
  *
- * 只在「子命令之前」或「help 页面里」认 -l; 子命令自己的参数里出现 -l，
- * 按位置参数原样保留，免得把 add 的描述之类吃掉。
+ * 除了 add 的描述区，其余位置都认 -l: 子命令之前、help 页面里、
+ * 定长子命令之后（done / list / collect / render / show）、
+ * 以及 add 的日期、优先级之前。
+ * add 的描述区（日期、优先级之后）一律按位置参数保留，描述里可以写 -l。
  */
 int motdhelp_parse_lang(int argc, char **argv, const char *prog);
 
