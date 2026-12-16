@@ -2,7 +2,7 @@
 #
 # 目标：
 #   make            编译 build/motdctl
-#   make check      编译并做基本自检
+#   make check      编译并跑冒烟清单 tests/smoke.sh
 #   make install    安装二进制到 $(DESTDIR)/usr/local/bin
 #   make clean      清理构建产物
 
@@ -28,8 +28,7 @@ $(BIN): $(SRC)
 	$(CC) $(CFLAGS) -o $@ $(SRC) $(LDFLAGS)
 
 check: $(BIN)
-	$(BIN) --version
-	@echo "自检通过"
+	sh tests/smoke.sh $(BIN)
 
 install: $(BIN)
 	install -d -m 0755 $(DESTDIR)$(BINDIR)
