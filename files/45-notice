@@ -1,0 +1,8 @@
+#!/bin/sh
+# /etc/update-motd.d/45-notice (0755, root:root)
+#
+# 分级登录横幅入口：只做一件事，把采集好的状态渲染成横幅。
+# 真正的逻辑在 /usr/local/bin/motdctl 里，这里不 fork 任何额外进程。
+set -eu
+
+exec /usr/local/bin/motdctl render
