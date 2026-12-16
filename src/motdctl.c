@@ -159,6 +159,69 @@ static bool sb_printf(sb_t *b, const char *fmt, ...)
     return true;
 }
 
+/*
+ * 横幅（render / show）与 list 标签的语言: 只有中文或英文。
+ * 由 main 在解析完 -l 之后设置; 消息（motdhelp_msg）不受它影响。
+ */
+static lang_t g_blang = LANG_CN;
+
+/* 纯字面量: 按横幅语言二选一 */
+static const char *bt(const char *cn, const char *eng)
+{
+    return g_blang == LANG_ENG ? eng : cn;
+}
+
+/*
+ * 带格式串的版本: 中英两份格式串共用同一组参数。
+ * 位置与 motdhelp_msg 一致（cn 第 3 个、eng 第 4 个、变参从第 5 个开始），
+ * 所以可以直接复用 MOTDHELP_PRINTF，两份格式串都会被 GCC 校验。
+ */
+static void bfmt(char *buf, size_t bufsz, const char *cn_fmt, const char *eng_fmt, ...)
+    MOTDHELP_PRINTF;
+
+static void bfmt(char *buf, size_t bufsz, const char *cn_fmt, const char *eng_fmt, ...)
+{
+    va_list ap;
+
+    va_start(ap, eng_fmt);
+    vsnprintf(buf, bufsz, g_blang == LANG_ENG ? eng_fmt : cn_fmt, ap);
+    va_end(ap);
+}
+
+#if defined(__GNUC__) && !defined(__clang__)
+#  define SB_L_PRINTF \
+      __attribute__((format(printf, 2, 4))) __attribute__((format(printf, 3, 4)))
+#else
+#  define SB_L_PRINTF
+#endif
+
+/* sb_printf 的双语版: cn 第 2 个、eng 第 3 个、变参从第 4 个开始 */
+static bool sb_printf_l(sb_t *b, const char *cn_fmt, const char *eng_fmt, ...)
+    SB_L_PRINTF;
+
+static bool sb_printf_l(sb_t *b, const char *cn_fmt, const char *eng_fmt, ...)
+{
+    va_list ap;
+    int n;
+    const char *fmt = g_blang == LANG_ENG ? eng_fmt : cn_fmt;
+
+    va_start(ap, eng_fmt);
+    n = vsnprintf(NULL, 0, fmt, ap);
+    va_end(ap);
+    if (n < 0)
+        return false;
+    if (!sb_reserve(b, (size_t)n))
+        return false;
+
+    va_start(ap, eng_fmt);
+    n = vsnprintf(b->data + b->len, (size_t)n + 1, fmt, ap);
+    va_end(ap);
+    if (n < 0)
+        return false;
+    b->len += (size_t)n;
+    return true;
+}
+
 /* ------------------------------------------------------------------ */
 /* SHA-256（自实现，避免第三方依赖）                                   */
 /* ------------------------------------------------------------------ */
@@ -873,20 +936,20 @@ static void humanize_age(int64_t epoch, time_t now, char *buf, size_t bufsz)
     int64_t diff;
 
     if (epoch <= 0) {
-        snprintf(buf, bufsz, "未知");
+        bfmt(buf, bufsz, "未知", "unknown");
         return;
     }
     diff = (int64_t)now - epoch;
     if (diff < 0)
         diff = 0;
     if (diff < 60)
-        snprintf(buf, bufsz, "刚刚");
+        bfmt(buf, bufsz, "刚刚", "just now");
     else if (diff < 3600)
-        snprintf(buf, bufsz, "%lld 分钟前", (long long)(diff / 60));
+        bfmt(buf, bufsz, "%lld 分钟前", "%lld min ago", (long long)(diff / 60));
     else if (diff < 86400)
-        snprintf(buf, bufsz, "%lld 小时前", (long long)(diff / 3600));
+        bfmt(buf, bufsz, "%lld 小时前", "%lld h ago", (long long)(diff / 3600));
     else
-        snprintf(buf, bufsz, "%lld 天前", (long long)(diff / 86400));
+        bfmt(buf, bufsz, "%lld 天前", "%lld d ago", (long long)(diff / 86400));
 }
 
 /* 把秒数格式化成 "1 小时 54 分后" / "3 分 9 秒后"。 */
@@ -895,15 +958,17 @@ static void humanize_duration(int64_t secs, char *buf, size_t bufsz)
     if (secs < 0)
         secs = 0;
     if (secs < 60)
-        snprintf(buf, bufsz, "%lld 秒后", (long long)secs);
+        bfmt(buf, bufsz, "%lld 秒后", "in %lld s", (long long)secs);
     else if (secs < 3600)
-        snprintf(buf, bufsz, "%lld 分后", (long long)(secs / 60));
+        bfmt(buf, bufsz, "%lld 分后", "in %lld min", (long long)(secs / 60));
     else if (secs < 86400) {
         int64_t h = secs / 3600, m = (secs % 3600) / 60;
-        snprintf(buf, bufsz, "%lld 小时 %lld 分后", (long long)h, (long long)m);
+        bfmt(buf, bufsz, "%lld 小时 %lld 分后", "in %lld h %lld min",
+             (long long)h, (long long)m);
     } else {
         int64_t d = secs / 86400, h = (secs % 86400) / 3600;
-        snprintf(buf, bufsz, "%lld 天 %lld 小时后", (long long)d, (long long)h);
+        bfmt(buf, bufsz, "%lld 天 %lld 小时后", "in %lld d %lld h",
+             (long long)d, (long long)h);
     }
 }
 
@@ -1199,15 +1264,25 @@ static bool root_source_device(char *buf, size_t bufsz)
     return found;
 }
 
+/* 去掉字符串开头的空格（tune2fs 的属性值前面带一个空格） */
+static void trim_leading_space(char *s)
+{
+    while (*s == ' ')
+        memmove(s, s + 1, strlen(s));
+}
+
 static void collect_fsck(sb_t *out)
 {
     bool required = false;
     char reason[256] = "";
+    char reason_en[256] = "";
     char dev[256] = "";
 
     if (path_exists("/forcefsck")) {
         required = true;
         snprintf(reason, sizeof(reason), "根文件系统已被 /forcefsck 标记，下次启动强制检查");
+        snprintf(reason_en, sizeof(reason_en),
+                 "root filesystem is flagged by /forcefsck, forced check on next boot");
     }
 
     if (!required && root_source_device(dev, sizeof(dev)) && strncmp(dev, "/dev/", 5) == 0) {
@@ -1221,11 +1296,13 @@ static void collect_fsck(sb_t *out)
                 if (nl)
                     *nl = '\0';
                 if (strstr(p, "not clean") != NULL) {
+                    const char *state = strstr(p, ":") ? strstr(p, ":") + 1 : "not clean";
                     required = true;
-                    snprintf(reason, sizeof(reason), "文件系统状态不是 clean（%s）",
-                             strstr(p, ":") ? strstr(p, ":") + 1 : "not clean");
-                    while (*reason == ' ')
-                        memmove(reason, reason + 1, strlen(reason));
+                    snprintf(reason, sizeof(reason), "文件系统状态不是 clean（%s）", state);
+                    snprintf(reason_en, sizeof(reason_en),
+                             "filesystem state is not clean (%s)", state);
+                    trim_leading_space(reason);
+                    trim_leading_space(reason_en);
                 }
             }
         }
@@ -1240,6 +1317,8 @@ static void collect_fsck(sb_t *out)
             if (strstr(content, "fsck") != NULL || strstr(content, "e2fsprogs") != NULL) {
                 required = true;
                 snprintf(reason, sizeof(reason), "重启待处理包中包含文件系统检查相关组件");
+                snprintf(reason_en, sizeof(reason_en),
+                         "packages pending reboot include filesystem check components");
             }
             free(content);
         }
@@ -1247,6 +1326,8 @@ static void collect_fsck(sb_t *out)
 
     state_line_num(out, "fsck.required", required ? 1 : 0);
     state_line(out, "fsck.reason", reason);
+    /* 英文横幅读这一份; 老状态文件没有这个键时 render 回退 fsck.reason */
+    state_line(out, "fsck.reason_en", reason_en);
 }
 
 /* ---- 20-backup -------------------------------------------------- */
@@ -1781,7 +1862,7 @@ static void mask_ip(const char *ip, char *buf, size_t bufsz)
     const char *last_dot = strrchr(ip, '.');
 
     if (ip[0] == '\0') {
-        snprintf(buf, bufsz, "未知");
+        bfmt(buf, bufsz, "未知", "unknown");
         return;
     }
     if (looks_like_ipv4(ip) && last_dot) {
@@ -2522,13 +2603,16 @@ static void build_critical(const store_t *st, items_t *out, time_t now)
         const char *pkgs = store_get(st, "reboot.packages");
 
         if (days > 0)
-            snprintf(buf, sizeof(buf), "内核已更新待重启 · 已运行 %ld 天", days);
+            bfmt(buf, sizeof(buf), "内核已更新待重启 · 已运行 %ld 天",
+                 "kernel updated, reboot pending · up %ld day(s)", days);
         else
-            snprintf(buf, sizeof(buf), "内核已更新待重启 · 需要重启以加载新内核");
+            bfmt(buf, sizeof(buf), "内核已更新待重启 · 需要重启以加载新内核",
+                 "kernel updated, reboot pending · reboot to load the new kernel");
         items_add(out, CLR_RED, CLR_NONE, NULL, buf, "sudo reboot");
 
         if (pkgs && *pkgs) {
-            snprintf(buf, sizeof(buf), "待重启软件包 %s · 相关服务仍运行旧版本", pkgs);
+            bfmt(buf, sizeof(buf), "待重启软件包 %s · 相关服务仍运行旧版本",
+                 "packages pending reboot %s · services still run the old version", pkgs);
             items_add(out, CLR_RED, CLR_NONE, NULL, buf, "sudo apt-get upgrade");
         }
     }
@@ -2536,8 +2620,15 @@ static void build_critical(const store_t *st, items_t *out, time_t now)
     /* 2. 下次启动 fsck */
     if (store_get_bool(st, "fsck.required")) {
         const char *reason = store_get(st, "fsck.reason");
-        snprintf(buf, sizeof(buf), "根文件系统需要 fsck 检查 · %s",
-                 (reason && *reason) ? reason : "文件系统未标记为 clean");
+        if (g_blang == LANG_ENG) {
+            const char *en = store_get(st, "fsck.reason_en");
+            if (en && *en)
+                reason = en;      /* 老状态文件没有这个键时回退中文原文 */
+        }
+        bfmt(buf, sizeof(buf), "根文件系统需要 fsck 检查 · %s",
+             "root filesystem needs an fsck check · %s",
+             (reason && *reason) ? reason
+                                 : bt("文件系统未标记为 clean", "filesystem is not marked clean"));
         items_add(out, CLR_RED, CLR_NONE, NULL, buf, "sudo reboot");
     }
 
@@ -2558,11 +2649,13 @@ static void build_critical(const store_t *st, items_t *out, time_t now)
             if (t > 0 && localtime_r(&t, &tm))
                 strftime(when, sizeof(when), "%m-%d", &tm);
             else
-                snprintf(when, sizeof(when), "未知");
+                bfmt(when, sizeof(when), "未知", "unknown");
             if (detail && *detail)
-                snprintf(buf, sizeof(buf), "备份 %s 失败：%s · 备份链已中断", when, detail);
+                bfmt(buf, sizeof(buf), "备份 %s 失败：%s · 备份链已中断",
+                     "backup %s failed: %s · backup chain broken", when, detail);
             else
-                snprintf(buf, sizeof(buf), "备份 %s 失败 · 备份链已中断", when);
+                bfmt(buf, sizeof(buf), "备份 %s 失败 · 备份链已中断",
+                     "backup %s failed · backup chain broken", when);
             items_add(out, CLR_RED, CLR_NONE, NULL, buf, "systemctl status backup.timer");
         } else if (bstate && strcmp(bstate, "stale") == 0) {
             struct tm tm;
@@ -2570,12 +2663,14 @@ static void build_critical(const store_t *st, items_t *out, time_t now)
             if (t > 0 && localtime_r(&t, &tm))
                 strftime(when, sizeof(when), "%m-%d", &tm);
             else
-                snprintf(when, sizeof(when), "未知");
-            snprintf(buf, sizeof(buf), "备份超过 %d 小时未成功 · 上次成功 %s",
-                     BACKUP_STALE_HOURS, when);
+                bfmt(when, sizeof(when), "未知", "unknown");
+            bfmt(buf, sizeof(buf), "备份超过 %d 小时未成功 · 上次成功 %s",
+                 "backup has not succeeded for over %d h · last success %s",
+                 BACKUP_STALE_HOURS, when);
             items_add(out, CLR_AMBER, CLR_NONE, NULL, buf, "systemctl list-timers backup.timer");
         } else if (bstate && strcmp(bstate, "missing") == 0) {
-            snprintf(buf, sizeof(buf), "备份定时器从未成功执行 · 数据可能未被保护");
+            bfmt(buf, sizeof(buf), "备份定时器从未成功执行 · 数据可能未被保护",
+                 "backup timer has never succeeded · data may be unprotected");
             items_add(out, CLR_AMBER, CLR_NONE, NULL, buf, "systemctl status backup.timer");
         }
     }
@@ -2587,10 +2682,12 @@ static void build_critical(const store_t *st, items_t *out, time_t now)
 
         if (count > 0) {
             if (units && *units)
-                snprintf(buf, sizeof(buf), "%ld 个 systemd 单元失败：%s · 服务可能未按预期运行",
-                         count, units);
+                bfmt(buf, sizeof(buf), "%ld 个 systemd 单元失败：%s · 服务可能未按预期运行",
+                     "%ld systemd unit(s) failed: %s · services may not run as expected",
+                     count, units);
             else
-                snprintf(buf, sizeof(buf), "%ld 个 systemd 单元失败 · 服务可能未按预期运行", count);
+                bfmt(buf, sizeof(buf), "%ld 个 systemd 单元失败 · 服务可能未按预期运行",
+                     "%ld systemd unit(s) failed · services may not run as expected", count);
             items_add(out, CLR_RED, CLR_NONE, NULL, buf, "systemctl --failed");
         }
     }
@@ -2608,11 +2705,13 @@ static void build_critical(const store_t *st, items_t *out, time_t now)
             name = k + 10;
             days = strtol(st->items[i].value, NULL, 10);
             if (days < 0)
-                snprintf(buf, sizeof(buf), "证书 %s 已过期 %ld 天 · HTTPS 访问将失败",
-                         name, -days);
+                bfmt(buf, sizeof(buf), "证书 %s 已过期 %ld 天 · HTTPS 访问将失败",
+                     "certificate %s expired %ld day(s) ago · HTTPS will fail",
+                     name, -days);
             else
-                snprintf(buf, sizeof(buf), "证书 %s 将在 %ld 天后过期 · 过期后 HTTPS 不可用",
-                         name, days);
+                bfmt(buf, sizeof(buf), "证书 %s 将在 %ld 天后过期 · 过期后 HTTPS 不可用",
+                     "certificate %s expires in %ld day(s) · HTTPS will be unavailable afterwards",
+                     name, days);
             items_add(out, CLR_RED, CLR_NONE, NULL, buf, "sudo certbot renew");
         }
     }
@@ -2635,15 +2734,18 @@ static void build_changes(const store_t *st, items_t *out, time_t now)
         if (pct >= 0 && (pct > 80 || (weeks >= 0 && weeks <= 12))) {
             if (prev >= 0) {
                 if (weeks >= 0)
-                    snprintf(buf, sizeof(buf),
-                             "磁盘 /  %ld%% → %ld%% (+%ld%%/30天) · 预计 %ld 周写满",
-                             prev, pct, delta, weeks);
+                    bfmt(buf, sizeof(buf),
+                         "磁盘 /  %ld%% → %ld%% (+%ld%%/30天) · 预计 %ld 周写满",
+                         "disk /  %ld%% -> %ld%% (+%ld%%/30d) · full in about %ld week(s)",
+                         prev, pct, delta, weeks);
                 else
-                    snprintf(buf, sizeof(buf),
-                             "磁盘 /  %ld%% → %ld%% (+%ld%%/30天) · 增长平稳，暂不会写满",
-                             prev, pct, delta);
+                    bfmt(buf, sizeof(buf),
+                         "磁盘 /  %ld%% → %ld%% (+%ld%%/30天) · 增长平稳，暂不会写满",
+                         "disk /  %ld%% -> %ld%% (+%ld%%/30d) · growth is flat, no risk of filling up soon",
+                         prev, pct, delta);
             } else {
-                snprintf(buf, sizeof(buf), "磁盘 /  %ld%% · 历史样本不足，暂无法预测写满时间", pct);
+                bfmt(buf, sizeof(buf), "磁盘 /  %ld%% · 历史样本不足，暂无法预测写满时间",
+                     "disk /  %ld%% · not enough history to predict when it fills up", pct);
             }
             items_add(out, CLR_AMBER, CLR_NONE, NULL, buf, NULL);
         }
@@ -2656,11 +2758,12 @@ static void build_changes(const store_t *st, items_t *out, time_t now)
 
         if (total > 0) {
             if (sec > 0) {
-                snprintf(buf, sizeof(buf), "待安装更新 %ld 个（其中安全更新 %ld 个）· 存在已知漏洞",
-                         total, sec);
+                bfmt(buf, sizeof(buf), "待安装更新 %ld 个（其中安全更新 %ld 个）· 存在已知漏洞",
+                     "%ld update(s) pending (%ld security) · known vulnerabilities present",
+                     total, sec);
                 items_add(out, CLR_RED, CLR_NONE, NULL, buf, NULL);
             } else {
-                snprintf(buf, sizeof(buf), "待安装更新 %ld 个", total);
+                bfmt(buf, sizeof(buf), "待安装更新 %ld 个", "%ld update(s) pending", total);
                 items_add(out, CLR_NONE, CLR_NONE, NULL, buf, NULL);
             }
         }
@@ -2684,7 +2787,7 @@ static void build_changes(const store_t *st, items_t *out, time_t now)
                 name = k + 9;
                 n = strtol(v, NULL, 10);
                 if (detail.len > 0)
-                    (void)sb_puts(&detail, "、");
+                    (void)sb_puts(&detail, bt("、", ", "));
                 {
                     sb_t one;
                     sb_init(&one);
@@ -2693,8 +2796,8 @@ static void build_changes(const store_t *st, items_t *out, time_t now)
                     sb_free(&one);
                 }
             }
-            snprintf(buf, sizeof(buf), "未推送提交 %ld 个 · %s", commits,
-                     detail.data ? detail.data : "存在未推送的提交");
+            bfmt(buf, sizeof(buf), "未推送提交 %ld 个 · %s", "%ld unpushed commit(s) · %s", commits,
+                 detail.data ? detail.data : bt("存在未推送的提交", "there are unpushed commits"));
             sb_free(&detail);
             items_add(out, CLR_AMBER, CLR_NONE, NULL, buf, NULL);
         }
@@ -2708,15 +2811,19 @@ static void build_changes(const store_t *st, items_t *out, time_t now)
 
         if (fails > SSH_FAIL_THRESHOLD) {
             if (f2b && banned > 0)
-                snprintf(buf, sizeof(buf),
-                         "SSH 暴力破解尝试 %ld 次（24 小时内）· fail2ban 已封禁 %ld 个地址",
-                         fails, banned);
+                bfmt(buf, sizeof(buf),
+                     "SSH 暴力破解尝试 %ld 次（24 小时内）· fail2ban 已封禁 %ld 个地址",
+                     "%ld SSH brute-force attempts (last 24 h) · fail2ban banned %ld address(es)",
+                     fails, banned);
             else if (f2b)
-                snprintf(buf, sizeof(buf),
-                         "SSH 暴力破解尝试 %ld 次（24 小时内）· fail2ban 尚未封禁任何地址", fails);
+                bfmt(buf, sizeof(buf),
+                     "SSH 暴力破解尝试 %ld 次（24 小时内）· fail2ban 尚未封禁任何地址",
+                     "%ld SSH brute-force attempts (last 24 h) · fail2ban has not banned any address",
+                     fails);
             else
-                snprintf(buf, sizeof(buf),
-                         "SSH 暴力破解尝试 %ld 次（24 小时内）· 未启用 fail2ban", fails);
+                bfmt(buf, sizeof(buf),
+                     "SSH 暴力破解尝试 %ld 次（24 小时内）· 未启用 fail2ban",
+                     "%ld SSH brute-force attempts (last 24 h) · fail2ban is not enabled", fails);
             items_add(out, CLR_RED, CLR_NONE, NULL, buf, NULL);
         }
     }
@@ -2729,10 +2836,11 @@ static void build_changes(const store_t *st, items_t *out, time_t now)
 
         mask_ip(ip ? ip : "", masked, sizeof(masked));
         if (user && *user)
-            snprintf(buf, sizeof(buf), "检测到新登录来源 %s（用户 %s）· 与历史来源不同",
-                     masked, user);
+            bfmt(buf, sizeof(buf), "检测到新登录来源 %s（用户 %s）· 与历史来源不同",
+                 "new login source %s (user %s) · differs from previous sources", masked, user);
         else
-            snprintf(buf, sizeof(buf), "检测到新登录来源 %s · 与历史来源不同", masked);
+            bfmt(buf, sizeof(buf), "检测到新登录来源 %s · 与历史来源不同",
+                 "new login source %s · differs from previous sources", masked);
         items_add(out, CLR_AMBER, CLR_NONE, NULL, buf, NULL);
     }
     (void)now;
@@ -2760,16 +2868,16 @@ static long build_todo(items_t *out, time_t now)
         int mcolor;
 
         if (todos[i].days < 0) {
-            marker = "[逾期] ";
+            marker = bt("[逾期] ", "[overdue] ");
             mcolor = CLR_RED;
         } else if (todos[i].days == 0) {
-            marker = "[今天] ";
+            marker = bt("[今天] ", "[today] ");
             mcolor = CLR_AMBER;
         } else if (todos[i].days <= 3) {
-            marker = "[本周] ";
+            marker = bt("[本周] ", "[this week] ");
             mcolor = CLR_AMBER;
         } else {
-            marker = "[稍后] ";
+            marker = bt("[稍后] ", "[later] ");
             mcolor = CLR_DIM;
         }
         snprintf(buf, sizeof(buf), "%02d-%02d %s", todos[i].mon, todos[i].day, todos[i].desc);
@@ -2777,7 +2885,7 @@ static long build_todo(items_t *out, time_t now)
     }
 
     if (nvalid > TODO_MAX_SHOW) {
-        snprintf(buf, sizeof(buf), "…还有 %zu 项", nvalid - TODO_MAX_SHOW);
+        bfmt(buf, sizeof(buf), "…还有 %zu 项", "...and %zu more", nvalid - TODO_MAX_SHOW);
         items_add(out, CLR_DIM, CLR_NONE, NULL, buf, NULL);
     }
 
@@ -2877,7 +2985,7 @@ static void print_heading(sb_t *out, const section_t *s, bool color_on, bool ful
     if (!full) {
         if (color_on)
             (void)sb_puts(out, C_DIM);
-        (void)sb_puts(out, " · 与上次相同");
+        (void)sb_puts(out, bt(" · 与上次相同", " · same as last time"));
         if (color_on)
             (void)sb_puts(out, C_RESET);
     }
@@ -3021,9 +3129,9 @@ static int cmd_render(bool force)
     corrupt = build_todo(&todo, now);
 
     memset(secs, 0, sizeof(secs));
-    secs[0].key = "critical"; secs[0].title = "需要处理"; secs[0].color = CLR_RED;   secs[0].items = &crit;
-    secs[1].key = "changes";  secs[1].title = "有变化";   secs[1].color = CLR_AMBER; secs[1].items = &chg;
-    secs[2].key = "todo";     secs[2].title = "待办";     secs[2].color = CLR_NONE;  secs[2].items = &todo;
+    secs[0].key = "critical"; secs[0].title = bt("需要处理", "Needs attention"); secs[0].color = CLR_RED;   secs[0].items = &crit;
+    secs[1].key = "changes";  secs[1].title = bt("有变化", "Changes");        secs[1].color = CLR_AMBER; secs[1].items = &chg;
+    secs[2].key = "todo";     secs[2].title = bt("待办", "Todo");            secs[2].color = CLR_NONE;  secs[2].items = &todo;
 
     for (i = 0; i < 3; i++) {
         const char *old;
@@ -3074,13 +3182,13 @@ static int cmd_render(bool force)
         sb_init(&info);
         if (unit && *unit) {
             humanize_duration((int64_t)left, dur, sizeof(dur));
-            (void)sb_printf(&info, "下次计划 %s %s", unit, dur);
+            (void)sb_printf_l(&info, "下次计划 %s %s", "next run %s %s", unit, dur);
         }
         if (last_epoch > 0) {
             humanize_age((int64_t)last_epoch, now, age, sizeof(age));
             if (info.len)
                 (void)sb_puts(&info, " · ");
-            (void)sb_printf(&info, "上次登录 %s", age);
+            (void)sb_printf_l(&info, "上次登录 %s", "last login %s", age);
         }
         if (ip && *ip) {
             mask_ip(ip, masked, sizeof(masked));
@@ -3091,18 +3199,20 @@ static int cmd_render(bool force)
         if (corrupt > 0) {
             if (info.len)
                 (void)sb_puts(&info, " · ");
-            (void)sb_printf(&info, "todo.list 有 %ld 行格式损坏", corrupt);
+            (void)sb_printf_l(&info, "todo.list 有 %ld 行格式损坏",
+                              "%ld malformed line(s) in todo.list", corrupt);
         }
 
         if (!any_item) {
             /* 空状态：一行说明一切正常 */
-            sb_puts(&status, "其余一切正常");
+            sb_puts(&status, bt("其余一切正常", "everything else is fine"));
             if (info.len)
                 (void)sb_printf(&status, " · %s", info.data);
         } else if (!any_changed) {
             /* 全部折叠：只报数量，不重复罗列，并给出展开的入口 */
-            sb_printf(&status, "自上次查看后无变化 · 需处理 %zu 项 · 待办 %zu 项",
-                      crit.n, todo.n);
+            sb_printf_l(&status, "自上次查看后无变化 · 需处理 %zu 项 · 待办 %zu 项",
+                        "no changes since last view · %zu item(s) need attention · %zu todo(s)",
+                        crit.n, todo.n);
             if (info.len)
                 (void)sb_printf(&status, " · %s", info.data);
             /* 提示用暗色，跟前面的"事实"区分开 */
@@ -3117,7 +3227,7 @@ static int cmd_render(bool force)
             if (info.len)
                 sb_puts(&status, info.data);
             else
-                sb_puts(&status, "其余一切正常");
+                sb_puts(&status, bt("其余一切正常", "everything else is fine"));
         }
         sb_free(&info);
     }
@@ -3126,7 +3236,7 @@ static int cmd_render(bool force)
         const char *seq = color ? C_GREEN : NULL;
         if (seq)
             (void)sb_puts(&out, seq);
-        (void)sb_printf(&out, "（%s）", status.data ? status.data : "");
+        (void)sb_printf_l(&out, "（%s）", "(%s)", status.data ? status.data : "");
         if (seq)
             (void)sb_puts(&out, C_RESET);
         (void)sb_putc(&out, '\n');
@@ -3547,18 +3657,18 @@ static int cmd_list(void)
 
     for (i = 0; i < nvalid; i++) {
         /*
-         * 标签跟随 -l: 只有显式 -l eng 才换成英文标签，
-         * 默认（中英双语）与 -l cn 保持中文，与横幅「待办」区的标签一致。
+         * 标签跟随横幅语言（显式 -l > MOTD_NOTICE_LANG > 本机 locale > 中文），
+         * 与横幅「待办」区用同一套标签，两边永远对得上。
          */
         const char *marker;
-        if (motdhelp_lang() == LANG_ENG)
-            marker = (todos[i].days < 0) ? "[overdue]" :
-                     (todos[i].days == 0) ? "[today]" :
-                     (todos[i].days <= 3) ? "[this week]" : "[later]";
+        if (todos[i].days < 0)
+            marker = bt("[逾期]", "[overdue]");
+        else if (todos[i].days == 0)
+            marker = bt("[今天]", "[today]");
+        else if (todos[i].days <= 3)
+            marker = bt("[本周]", "[this week]");
         else
-            marker = (todos[i].days < 0) ? "[逾期]" :
-                     (todos[i].days == 0) ? "[今天]" :
-                     (todos[i].days <= 3) ? "[本周]" : "[稍后]";
+            marker = bt("[稍后]", "[later]");
         printf("%2zu. %s %04d-%02d-%02d %s\n", i + 1, marker, todos[i].year, todos[i].mon,
                todos[i].day, todos[i].desc);
     }
@@ -3585,6 +3695,11 @@ int main(int argc, char **argv)
     if (argc < 0)
         return 2;
     lang = motdhelp_lang();
+    /*
+     * 横幅 / list 标签没有「双语」这一档: 显式 -l > MOTD_NOTICE_LANG > 本机 locale > 中文。
+     * 登录路径（pam_motd 的 env -i）没有 locale，落回中文，与改动前一致。
+     */
+    g_blang = motdhelp_banner_lang();
 
     if (argc < 2) {
         print_help_to(stderr, PROG, lang);
