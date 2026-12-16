@@ -18,8 +18,10 @@
 | `src/motdhelp.c` | 全部帮助文案（总览 + 六个子命令页面）、中英消息输出、`-l` / `--lang` 解析；`MOTDHELP_STANDALONE` 下自带 `main`，可单独编译预览 |
 | `src/motdhelp.h` | `lang_t` 与帮助、消息接口声明；两边共用的常量 `PROG_VERSION` / `STATE_DIR` / `VAR_DIR` / `TODO_DIR` / `TODO_FILE` / `TODO_MAX_SHOW` / `TODO_DESC_MAX` |
 | `files/` | 安装到系统的 `00-header`、`45-notice`、`banner.conf`、`motd-collect.service`、`motd-collect.timer`、`motd-notice.conf` |
-| `Makefile` | 编译 `build/motdctl`（同时编译 `motdctl.c` 与 `motdhelp.c`）；`make check`、`make install`、`make clean` |
+| `Makefile` | 编译 `build/motdctl`（同时编译 `motdctl.c` 与 `motdhelp.c`）；`make check`、`make e2e`、`make install`、`make clean` |
+| `tests/lib.sh` | `smoke.sh` 与 `e2e-root.sh` 共用的小工具：`run` / `expect` / 记账 / 汇总 |
 | `tests/smoke.sh` | 冒烟清单的自动化版本，`make check` 调用；只读不写系统文件，root 下也安全 |
+| `tests/e2e-root.sh` | 写入路径端到端自检，`sudo make e2e` 调用；备份 `todo.list` 与 `last-seen`，结束原样恢复并校验 |
 | `install.sh` / `uninstall.sh` | 安装（备份旧脚本、注册 systemd、关闭噪声脚本）与卸载 |
 
 边界约定：
@@ -32,6 +34,7 @@
 ```sh
 make                     # 期望：零警告（-O2 -Wall -Wextra -std=c11）
 make check               # 跑 tests/smoke.sh（冒烟清单，任一条不符即非 0 退出）
+sudo make e2e            # 跑 tests/e2e-root.sh（写入路径，备份后原样恢复）
 sh tests/smoke.sh /usr/local/bin/motdctl   # 也可以拿已安装的二进制跑同一份清单
 make clean
 
@@ -41,7 +44,8 @@ cc -O2 -Wall -Wextra -std=c11 -DMOTDHELP_STANDALONE -o /tmp/motdhelp src/motdhel
 ```
 
 改完必须过的冒烟清单（用 `build/motdctl`，不要用已安装的 `/usr/local/bin/motdctl`）。
-下表已由 `tests/smoke.sh` 自动化，改了行为就同步改脚本里的断言：
+下表已由 `tests/smoke.sh` 自动化，改了行为就同步改脚本里的断言；
+真正落盘的 `add` / `done` / `list` 由 `tests/e2e-root.sh` 覆盖（`sudo make e2e`）：
 
 | 命令 | 期望 |
 |---|---|
@@ -59,11 +63,14 @@ cc -O2 -Wall -Wextra -std=c11 -DMOTDHELP_STANDALONE -o /tmp/motdhelp src/motdhel
 | `add 2026-12-20 H x -l eng` | `-l eng` 留在描述里，不报「日期格式错误：-l」 |
 | `done abc`、`add 2026-13-45 H x`、`add 2026-12-20 X x` | 中英各一行报错，exit 2 |
 | `list` / `render` / `show` | exit 0 |
+| `list -l eng` | stdout 里不出现 `（没有待办）` / `提示：` |
+| `list -l cn` | stdout 里不出现 `(no todo items)` / `note:` |
 
 输出层面的三条硬指标：
 
 - 帮助里不能出现 `\t`，对齐只用 `%-Ns`；
-- 管道 / 重定向下不能有 ANSI 转义（标题加粗只在 tty 且 `NO_COLOR` 为空、`TERM != dumb` 时开）；
+- **帮助**的标题加粗与颜色只在 tty 且 `NO_COLOR` 为空、`TERM != dumb` 时开，管道 / 重定向下不能有 ANSI 转义；
+- **横幅**（`render` / `show`）的颜色**不看 isatty**，只看 `NO_COLOR` 与 `TERM`：pam_motd 把 `update-motd.d` 脚本的 stdout 重定向进 `/run/motd.dynamic`（实测该文件里就是带转义的面板），登录路径上 stdout 不是 tty，给 `render` 加 isatty 判断会让登录横幅丢颜色；要无颜色用 `NO_COLOR=1`；
 - 含中文的中间列要按显示宽度手工补空格（`%-Ns` 按字节补齐，不是按显示列）。
 
 ## 硬约束（改代码时不能破坏）
@@ -73,7 +80,7 @@ cc -O2 -Wall -Wextra -std=c11 -DMOTDHELP_STANDALONE -o /tmp/motdhelp src/motdhel
 3. 颜色判定：`NO_COLOR` 非空 → 关；`TERM=dumb` → 关；`TERM` 未设置 → **开**（pam_motd 用 `env -i`，登录路径上 `TERM` 必然是空的）。
 4. 待办序号是「按紧急度排序后的 1-based 序号」（逾期 → 今天 → 本周 → 稍后；同档按 H → M → L，再按描述），横幅 / `list` / `done` 必须一致。
 5. 外部可控文本（待办描述、主机名、包名、单元名、证书名、仓库路径）渲染前统一剔除 ANSI 转义与控制字符，并转义 `\` `` ` `` `|` `&` `<` `>`。
-6. 新增 stderr 消息用 `motdhelp_msg(stderr, PROG, cn_fmt, eng_fmt, ...)`，中英两份格式串共用同一组参数；不要退回 `fprintf(stderr, PROG ": ...")`。
+6. 新增消息（stderr 报错与 stdout 回执都一样）用 `motdhelp_msg(流, PROG, cn_fmt, eng_fmt, ...)`，中英两份格式串共用同一组参数；不要退回 `fprintf(stderr, PROG ": ...")` 或裸 `printf`。`list` 的标签只在显式 `-l eng` 时换英文，默认与 `-l cn` 保持中文，与横幅一致。
 7. `-l` / `--lang` / `--lang=` 在除 `add` 描述区之外的任何位置都识别：子命令之前、help 页面里、定长子命令（`done` / `list` / `collect` / `render` / `show`）之后、`add` 的日期与优先级之前。`add` 的描述区（日期、优先级之后）一律按位置参数保留，描述里可以写 `-l`。改这条要同步根目录 README。
 8. 选项表排版保持 `  %-2s %-12s %-8s  %s\n`；字面量不在源码里直接换行，每行末尾写 `\n`。
 
@@ -86,8 +93,11 @@ cc -O2 -Wall -Wextra -std=c11 -DMOTDHELP_STANDALONE -o /tmp/motdhelp src/motdhel
 - 路径与上限常量来自 `motdhelp.h`，在 `motdctl.c` 里不要重新 `#define`。
 - 用 `build/motdctl` 做验证；`/usr/local/bin/motdctl` 可能是旧版。
 - 提交前跑 `make check`；`tests/smoke.sh` 的用例必须停在参数校验阶段，不能真的写 `todo.list`、不能 `done` 掉真实条目（root 下 `render` 会更新 last-seen，脚本里按 uid 跳过）。
+- 改了写入路径（`add` / `done` / `list` 落盘、锁、序号）要跑 `sudo make e2e`：它会真实写 `todo.list` 与 `last-seen`，靠备份 + `trap` 原样恢复，结束时校验逐字节一致；别把它加进 `make check`。
+- 登录路径的证据在 `/run/motd.dynamic`：pam_motd 的 update 阶段把 `/etc/update-motd.d/*` 的输出写进这个文件，`45-notice` 的面板就在里面（带 ANSI 转义）。改了 `render` 或 `45-notice` 之后，用 `sudo /etc/update-motd.d/45-notice` 与 `sudo env -i /usr/local/bin/motdctl render` 对一下输出，再看 `/run/motd.dynamic` 是否被刷新。
+- 本机 sshd 开着，但 `bin4xin@localhost` 只有公钥认证、没有可用密钥，**没法做真实 SSH 登录验证**；要验证登录横幅得先加一条临时公钥（不要擅自加）。
 
 ## 未决事项（动手前先问）
 
-- `add` / `done` / `list` 的 5 处 stdout 中文提示（`已添加待办`、`已完成待办`、`（没有待办）`、两处损坏行提示）目前不跟随 `-l`。
+- 横幅本身（`render` / `show` 的区块标题与条目文案）仍是中文，`-l` 只管消息与 `list` 的标签；要把横幅做成双语是另一件事（上百条文案 + 显示宽度对齐），需要先定范围。
 - 行为变了要同步根目录 [README.md](../README.md) 的「帮助」一节。
