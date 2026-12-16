@@ -19,6 +19,7 @@
 | `src/motdhelp.h` | `lang_t` 与帮助、消息接口声明；两边共用的常量 `PROG_VERSION` / `STATE_DIR` / `VAR_DIR` / `TODO_DIR` / `TODO_FILE` / `TODO_MAX_SHOW` / `TODO_DESC_MAX` |
 | `files/` | 安装到系统的 `00-header`、`45-notice`、`banner.conf`、`motd-collect.service`、`motd-collect.timer`、`motd-notice.conf` |
 | `Makefile` | 编译 `build/motdctl`（同时编译 `motdctl.c` 与 `motdhelp.c`）；`make check`、`make install`、`make clean` |
+| `tests/smoke.sh` | 冒烟清单的自动化版本，`make check` 调用；只读不写系统文件，root 下也安全 |
 | `install.sh` / `uninstall.sh` | 安装（备份旧脚本、注册 systemd、关闭噪声脚本）与卸载 |
 
 边界约定：
@@ -30,7 +31,8 @@
 
 ```sh
 make                     # 期望：零警告（-O2 -Wall -Wextra -std=c11）
-make check               # 跑 build/motdctl --version
+make check               # 跑 tests/smoke.sh（冒烟清单，任一条不符即非 0 退出）
+sh tests/smoke.sh /usr/local/bin/motdctl   # 也可以拿已安装的二进制跑同一份清单
 make clean
 
 # 单独预览帮助模块（不依赖 motdctl.c）
@@ -38,7 +40,8 @@ cc -O2 -Wall -Wextra -std=c11 -DMOTDHELP_STANDALONE -o /tmp/motdhelp src/motdhel
 /tmp/motdhelp -l cn add
 ```
 
-改完必须过的冒烟清单（用 `build/motdctl`，不要用已安装的 `/usr/local/bin/motdctl`）：
+改完必须过的冒烟清单（用 `build/motdctl`，不要用已安装的 `/usr/local/bin/motdctl`）。
+下表已由 `tests/smoke.sh` 自动化，改了行为就同步改脚本里的断言：
 
 | 命令 | 期望 |
 |---|---|
@@ -51,6 +54,9 @@ cc -O2 -Wall -Wextra -std=c11 -DMOTDHELP_STANDALONE -o /tmp/motdhelp src/motdhel
 | `-l bogus --help` | 回退双语 + 提示，exit 0 |
 | `-l eng bogus` | `unknown subcommand: bogus` + 英文总览到 stderr，exit 2 |
 | `add` / `done`（缺参数） | 对应子命令页面到 stderr，exit 2 |
+| `add -l eng` | 英文 add 页面到 stderr，exit 2 |
+| `add -l eng 2026-12-20 H x`、`done 1 -l eng`、`list -l eng` | `-l` 生效（非 root 下 `add` / `done` 止于锁或写权限） |
+| `add 2026-12-20 H x -l eng` | `-l eng` 留在描述里，不报「日期格式错误：-l」 |
 | `done abc`、`add 2026-13-45 H x`、`add 2026-12-20 X x` | 中英各一行报错，exit 2 |
 | `list` / `render` / `show` | exit 0 |
 
@@ -68,7 +74,7 @@ cc -O2 -Wall -Wextra -std=c11 -DMOTDHELP_STANDALONE -o /tmp/motdhelp src/motdhel
 4. 待办序号是「按紧急度排序后的 1-based 序号」（逾期 → 今天 → 本周 → 稍后；同档按 H → M → L，再按描述），横幅 / `list` / `done` 必须一致。
 5. 外部可控文本（待办描述、主机名、包名、单元名、证书名、仓库路径）渲染前统一剔除 ANSI 转义与控制字符，并转义 `\` `` ` `` `|` `&` `<` `>`。
 6. 新增 stderr 消息用 `motdhelp_msg(stderr, PROG, cn_fmt, eng_fmt, ...)`，中英两份格式串共用同一组参数；不要退回 `fprintf(stderr, PROG ": ...")`。
-7. `-l` / `--lang` / `--lang=` 只在「子命令之前」或「help 页面里」识别，子命令自己的参数里按位置参数保留（`add` 的描述不能被吃掉）。不要放宽。
+7. `-l` / `--lang` / `--lang=` 在除 `add` 描述区之外的任何位置都识别：子命令之前、help 页面里、定长子命令（`done` / `list` / `collect` / `render` / `show`）之后、`add` 的日期与优先级之前。`add` 的描述区（日期、优先级之后）一律按位置参数保留，描述里可以写 `-l`。改这条要同步根目录 README。
 8. 选项表排版保持 `  %-2s %-12s %-8s  %s\n`；字面量不在源码里直接换行，每行末尾写 `\n`。
 
 ## 踩坑清单
@@ -79,6 +85,7 @@ cc -O2 -Wall -Wextra -std=c11 -DMOTDHELP_STANDALONE -o /tmp/motdhelp src/motdhel
 - `motdhelp_msg` 挂了两个 GCC `format` 属性，中英两份格式串都会被校验；改格式串时 `%s` / `%d` / `%ld` / `%zu` 两边要一致。
 - 路径与上限常量来自 `motdhelp.h`，在 `motdctl.c` 里不要重新 `#define`。
 - 用 `build/motdctl` 做验证；`/usr/local/bin/motdctl` 可能是旧版。
+- 提交前跑 `make check`；`tests/smoke.sh` 的用例必须停在参数校验阶段，不能真的写 `todo.list`、不能 `done` 掉真实条目（root 下 `render` 会更新 last-seen，脚本里按 uid 跳过）。
 
 ## 未决事项（动手前先问）
 
