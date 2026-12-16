@@ -9,6 +9,7 @@
 #   - add 只跑到「日期 / 优先级非法」或「缺参数」为止，不会写 todo.list;
 #   - done 只用非法序号，不读也不删;
 #   - render 只在非 root 下跑（root 下它会更新 last-seen）。
+# 写入路径（add / done / list 真落盘）由 tests/e2e-root.sh 覆盖。
 # 任何一条不符合期望，退出码非 0。
 
 BIN="${1:-build/motdctl}"
@@ -17,84 +18,10 @@ if [ ! -x "$BIN" ]; then
     exit 2
 fi
 
-TMP="$(mktemp -d 2>/dev/null)" || {
-    TMP="${TMPDIR:-/tmp}/motdctl-smoke.$$"
-    mkdir -p "$TMP"
-}
+. "$(dirname "$0")/lib.sh"
+
 trap 'rm -rf "$TMP"' EXIT
 trap 'exit 130' INT TERM
-
-pass=0
-fail=0
-skip=0
-
-# 跑一条命令，结果留在 $rc / $TMP/out / $TMP/err
-run() {
-    "$BIN" "$@" >"$TMP/out" 2>"$TMP/err"
-    rc=$?
-}
-
-ok() {
-    pass=$((pass + 1))
-    printf 'ok    %s\n' "$1"
-}
-
-bad() {
-    fail=$((fail + 1))
-    printf 'FAIL  %s\n        %s\n' "$1" "$2"
-}
-
-skipc() {
-    skip=$((skip + 1))
-    printf 'skip  %s（%s）\n' "$1" "$2"
-}
-
-# expect <说明> <期望退出码> <out|err> <断言...>
-#   +文本  该流里必须出现
-#   -文本  该流里不得出现
-#   ~out   stdout 必须为空
-#   ~err   stderr 必须为空
-expect() {
-    desc="$1"
-    want="$2"
-    stream="$3"
-    shift 3
-
-    if [ "$rc" -ne "$want" ]; then
-        bad "$desc" "退出码 $rc，期望 $want"
-        return
-    fi
-
-    for t in "$@"; do
-        case "$t" in
-            +*)
-                if ! grep -qF -- "${t#+}" "$TMP/$stream"; then
-                    bad "$desc" "$stream 里缺少: ${t#+}"
-                    return
-                fi
-                ;;
-            -*)
-                if grep -qF -- "${t#-}" "$TMP/$stream"; then
-                    bad "$desc" "$stream 里不该出现: ${t#-}"
-                    return
-                fi
-                ;;
-            ~out)
-                if [ -s "$TMP/out" ]; then
-                    bad "$desc" "stdout 应为空，实际首行: $(head -n 1 "$TMP/out")"
-                    return
-                fi
-                ;;
-            ~err)
-                if [ -s "$TMP/err" ]; then
-                    bad "$desc" "stderr 应为空，实际首行: $(head -n 1 "$TMP/err")"
-                    return
-                fi
-                ;;
-        esac
-    done
-    ok "$desc"
-}
 
 # ---- 帮助 ------------------------------------------------------------
 
@@ -185,7 +112,10 @@ run list
 expect "list" 0 out "~err"
 
 run list -l eng
-expect "list -l eng" 0 out "~err"
+expect "list -l eng：不出中文提示" 0 out "-（没有待办）" "-提示：" "~err"
+
+run list -l cn
+expect "list -l cn：不出英文提示" 0 out "-(no todo items)" "-note:" "~err"
 
 run show
 expect "show" 0 out "~err"
@@ -197,7 +127,4 @@ else
     skipc "render" "root 下会更新 last-seen，跳过"
 fi
 
-# ---- 汇总 ------------------------------------------------------------
-
-printf '\n通过 %d，失败 %d，跳过 %d\n' "$pass" "$fail" "$skip"
-[ "$fail" -eq 0 ]
+summary
