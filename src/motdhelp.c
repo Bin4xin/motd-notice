@@ -916,21 +916,30 @@ static void set_lang(const char *val, const char *prog)
     }
 }
 
+/* add 的参数是 <日期> <优先级> <描述...>: 前两个位置参数之后全部是描述 */
+#define ADD_FIXED_ARGS 2
+
 int motdhelp_parse_lang(int argc, char **argv, const char *prog)
 {
     int i;
-    int n = 1;        /* 写回 argv 的位置 */
-    int npos = 0;     /* 已见到的位置参数个数 */
-    int in_help = 0;  /* 前两个位置参数里出现过 help 词 */
+    int n = 1;         /* 写回 argv 的位置 */
+    int npos = 0;      /* 已见到的位置参数个数 */
+    int nargs = 0;     /* 子命令之后见到的位置参数个数 */
+    int is_add = 0;    /* 第一个位置参数是 add */
+    int in_desc = 0;   /* 已进入 add 的描述区: 后面全部按位置参数保留 */
 
     for (i = 1; i < argc; i++) {
         const char *a = argv[i];
 
         /*
-         * 只在「子命令之前」或「help 页面里」认 -l; 子命令自己的参数里出现 -l，
-         * 按位置参数原样保留，免得把 add 的描述之类吃掉。
+         * 除了 add 的描述区，其余位置都认 -l / --lang <LANG> / --lang=<LANG>:
+         *   - 子命令之前（motdctl -l eng done 1）
+         *   - help 页面里（motdctl --help -l eng、motdctl help add -l eng）
+         *   - 定长子命令之后（motdctl done 1 -l eng、motdctl list -l eng）
+         *   - add 的日期、优先级之前（motdctl add -l eng 2026-12-20 H 描述）
+         * add 的描述区（日期、优先级之后）一律按位置参数保留，描述里可以写 -l。
          */
-        if (npos == 0 || in_help) {
+        if (!in_desc) {
             if (strcmp(a, "-l") == 0 || strcmp(a, "--lang") == 0) {
                 if (i + 1 >= argc) {
                     motdhelp_msg(stderr, prog, "选项 -l 需要参数",
@@ -946,10 +955,14 @@ int motdhelp_parse_lang(int argc, char **argv, const char *prog)
             }
         }
 
-        if (motdhelp_is_help_word(a) && npos < 2)
-            in_help = 1;
-        else if (a[0] != '-')
+        /* help 词（about / --help / -h / help）不占位置参数名额 */
+        if (!(motdhelp_is_help_word(a) && npos < 2) && a[0] != '-') {
+            if (npos == 0)
+                is_add = (strcmp(a, "add") == 0);
+            else if (is_add && ++nargs >= ADD_FIXED_ARGS)
+                in_desc = 1;
             npos++;
+        }
 
         argv[n++] = argv[i];
     }
