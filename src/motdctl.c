@@ -3401,7 +3401,7 @@ static int cmd_add(int argc, char **argv)
     sb_free(&line);
     lock_release(lockfd);
 
-    printf("已添加待办：%04d-%02d-%02d %s\n", y, m, d, prio);
+    motdhelp_msg(stdout, PROG, "已添加待办：%04d-%02d-%02d %s", "todo added: %04d-%02d-%02d %s", y, m, d, prio);
     return 0;
 }
 
@@ -3521,7 +3521,7 @@ static int cmd_done(int argc, char **argv)
     free(content);
     lock_release(lockfd);
 
-    printf("已完成待办 #%ld\n", want);
+    motdhelp_msg(stdout, PROG, "已完成待办 #%ld", "todo #%ld done", want);
     return 0;
 }
 
@@ -3535,9 +3535,10 @@ static int cmd_list(void)
     time_t now = time(NULL);
 
     if (!todos || nvalid == 0) {
-        printf("（没有待办）\n");
+        motdhelp_msg(stdout, PROG, "（没有待办）", "(no todo items)");
         if (corrupt > 0)
-            printf("提示：%s 中有 %ld 行格式损坏\n", TODO_FILE, corrupt);
+            motdhelp_msg(stdout, PROG, "提示：%s 中有 %ld 行格式损坏",
+                         "note: %s has %ld malformed line(s)", TODO_FILE, corrupt);
         return 0;
     }
     for (i = 0; i < nvalid; i++)
@@ -3545,14 +3546,25 @@ static int cmd_list(void)
     qsort(todos, nvalid, sizeof(*todos), todo_cmp);
 
     for (i = 0; i < nvalid; i++) {
-        const char *marker = (todos[i].days < 0) ? "[逾期]" :
-                             (todos[i].days == 0) ? "[今天]" :
-                             (todos[i].days <= 3) ? "[本周]" : "[稍后]";
+        /*
+         * 标签跟随 -l: 只有显式 -l eng 才换成英文标签，
+         * 默认（中英双语）与 -l cn 保持中文，与横幅「待办」区的标签一致。
+         */
+        const char *marker;
+        if (motdhelp_lang() == LANG_ENG)
+            marker = (todos[i].days < 0) ? "[overdue]" :
+                     (todos[i].days == 0) ? "[today]" :
+                     (todos[i].days <= 3) ? "[this week]" : "[later]";
+        else
+            marker = (todos[i].days < 0) ? "[逾期]" :
+                     (todos[i].days == 0) ? "[今天]" :
+                     (todos[i].days <= 3) ? "[本周]" : "[稍后]";
         printf("%2zu. %s %04d-%02d-%02d %s\n", i + 1, marker, todos[i].year, todos[i].mon,
                todos[i].day, todos[i].desc);
     }
     if (corrupt > 0)
-        printf("提示：%s 中有 %ld 行格式损坏（已跳过）\n", TODO_FILE, corrupt);
+        motdhelp_msg(stdout, PROG, "提示：%s 中有 %ld 行格式损坏（已跳过）",
+                     "note: %s has %ld malformed line(s) (skipped)", TODO_FILE, corrupt);
     for (i = 0; i < nvalid; i++) {
         free(todos[i].raw);
         free(todos[i].desc);
