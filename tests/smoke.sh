@@ -117,8 +117,46 @@ expect "list -l eng：不出中文提示" 0 out "-（没有待办）" "-提示�
 run list -l cn
 expect "list -l cn：不出英文提示" 0 out "-(no todo items)" "-note:" "~err"
 
+# 标签本身跟随横幅语言（-l > MOTD_NOTICE_LANG > locale > 中文）；
+# 这里清单是空的，标签断言放在 tests/e2e-root.sh 里。
+
 run show
 expect "show" 0 out "~err"
+
+# ---- 横幅语言（show 只读，不碰 last-seen）----------------------------
+#
+# 状态行永远是最后一行，中文用全角括号「（…）」包，英文用半角「(...)」。
+# 断言只看语言标记，不看具体内容，所以不依赖本机采集到了什么。
+
+runenv -i -- show
+expect "show（env -i，登录路径）：回退中文" 0 out "+（" "-everything else is fine" "-next run" "-last login" "~err"
+
+runenv NO_COLOR=1 LC_ALL= LC_MESSAGES= LANG=en_US.UTF-8 -- show
+expect "show（LANG=en_US）：英文横幅" 0 out "+(" "-（" "-其余一切正常" "-下次计划" "-上次登录" "-与上次相同" "-需要处理" "-有变化" "~err"
+
+runenv NO_COLOR=1 LC_ALL= LC_MESSAGES= LANG=zh_CN.UTF-8 -- show
+expect "show（LANG=zh_CN）：中文横幅" 0 out "+（" "-everything else is fine" "-next run" "-last login" "-same as last time" "-Needs attention" "-Changes" "~err"
+
+runenv NO_COLOR=1 LC_ALL= LC_MESSAGES= LANG=C -- show
+expect "show（LANG=C）：回退中文" 0 out "+（" "-everything else is fine" "-next run" "~err"
+
+runenv NO_COLOR=1 LC_ALL=zh_CN.UTF-8 LANG=en_US.UTF-8 -- show
+expect "show（LC_ALL 压过 LANG）：中文横幅" 0 out "+（" "-everything else is fine" "~err"
+
+runenv NO_COLOR=1 LANG=en_US.UTF-8 MOTD_NOTICE_LANG=cn -- show
+expect "show（MOTD_NOTICE_LANG=cn 压过 locale）：中文横幅" 0 out "+（" "-everything else is fine" "-next run" "~err"
+
+runenv NO_COLOR=1 LANG=zh_CN.UTF-8 MOTD_NOTICE_LANG=eng -- show
+expect "show（MOTD_NOTICE_LANG=eng 压过 locale）：英文横幅" 0 out "+(" "-（" "-下次计划" "-上次登录" "~err"
+
+runenv NO_COLOR=1 LANG=zh_CN.UTF-8 MOTD_NOTICE_LANG=bogus -- show
+expect "show（MOTD_NOTICE_LANG 非法值）：忽略并按 locale 走" 0 out "+（" "-everything else is fine" "~err"
+
+runenv NO_COLOR=1 LANG=en_US.UTF-8 MOTD_NOTICE_LANG=cn -- show -l eng
+expect "show（-l eng 压过 MOTD_NOTICE_LANG）：英文横幅" 0 out "+(" "-（" "-下次计划" "~err"
+
+runenv NO_COLOR=1 LANG=en_US.UTF-8 MOTD_NOTICE_LANG=eng -- show -l cn
+expect "show（-l cn 压过 MOTD_NOTICE_LANG）：中文横幅" 0 out "+（" "-everything else is fine" "-next run" "~err"
 
 if [ "$(id -u)" -ne 0 ]; then
     run render
