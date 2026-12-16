@@ -39,6 +39,20 @@ typedef enum {
 lang_t motdhelp_lang(void);
 
 /*
+ * 横幅（render / show）与 list 标签用的语言: 只有中文或英文，没有「双语」。
+ *
+ * 优先级:
+ *   1. 显式 -l / --lang cn|eng;
+ *   2. 环境变量 MOTD_NOTICE_LANG（cn / eng，其它取值忽略）;
+ *   3. 本机 locale: LC_ALL → LC_MESSAGES → LANG 里第一个非空值，
+ *      语言部分以 zh 开头 → 中文，以 en 开头 → 英文;
+ *   4. 其它一律中文（C、POSIX、未知语言，以及 pam_motd 的 env -i 登录路径）。
+ *
+ * 消息（motdhelp_msg）不受影响: 没给 -l 时仍然是中英各一行。
+ */
+lang_t motdhelp_banner_lang(void);
+
+/*
  * 扫描并从 argv 里删掉 -l / --lang <LANG>（含 --lang=LANG），设置当前语言。
  *
  * 返回删掉之后的 argc（argv 原地重排，并以 NULL 结尾）; -l 缺参数时返回 -1。
