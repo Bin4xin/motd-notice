@@ -12,13 +12,15 @@
 
 ```
 .
-├── Makefile                 编译 build/motdctl（motdctl.c + motdhelp.c）
+├── Makefile                 编译 build/motdctl（motdctl.c + motdhelp.c）；make check 跑冒烟清单
 ├── install.sh               安装（备份原脚本、注册 systemd、关闭噪声脚本）
 ├── uninstall.sh             卸载
 ├── src/
 │   ├── motdctl.c            采集、渲染、待办等全部逻辑
 │   ├── motdhelp.c           帮助文案与中英消息输出（-l / --lang）
 │   └── motdhelp.h           帮助模块接口 + 两边共用的路径与上限常量
+├── tests/
+│   └── smoke.sh             冒烟清单（make check 调用；不写任何系统文件）
 └── files/
     ├── 00-header            SENTINEL 欢迎横幅（替换 Ubuntu 默认 ASCII 艺术）
     ├── banner.conf          横幅文案配置（安装为 /etc/motd-notice/banner.conf）
@@ -111,10 +113,15 @@ motdctl --help -l eng         # 只要英文总览
 motdctl -l cn help add        # 只要中文的 add 页面
 ```
 
-`-l` 的位置：**写在子命令之前，或写在 help 页面里**才会被识别
-（`motdctl -l eng done 1`、`motdctl --help -l eng`、`motdctl help add -l eng` 都生效）。
-子命令自己的参数里出现 `-l` 会按位置参数原样保留，
-所以 `motdctl add 2026-12-20 H -l eng` 会把 `-l eng` 当成描述的一部分。
+`-l` 的位置：除 `add` 的描述之外，任何位置都认。
+
+| 写法 | 是否生效 |
+|---|---|
+| `motdctl -l eng done 1` | 生效（子命令之前） |
+| `motdctl --help -l eng`、`motdctl help add -l eng` | 生效（help 页面里） |
+| `motdctl done 1 -l eng`、`motdctl list -l eng` | 生效（定长子命令之后） |
+| `motdctl add -l eng 2026-12-20 H 描述` | 生效（日期、优先级之前） |
+| `motdctl add 2026-12-20 H 描述 -l eng` | **不生效**：`-l eng` 是描述的一部分，会原样落盘 |
 
 `-l` 同时决定**其他消息**的语言：参数缺失、日期 / 优先级非法、加锁与读写失败、
 未知子命令等 29 处 stderr 消息都是中英各一份格式串，按当前语言输出
