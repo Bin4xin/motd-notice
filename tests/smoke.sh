@@ -134,6 +134,18 @@ expect "show（env -i，登录路径）：回退中文" 0 out "+（" "-everythin
 runenv NO_COLOR=1 LC_ALL= LC_MESSAGES= LANG=en_US.UTF-8 -- show
 expect "show（LANG=en_US）：英文横幅" 0 out "+(" "-（" "-其余一切正常" "-下次计划" "-上次登录" "-与上次相同" "-需要处理" "-有变化" "~err"
 
+# 英文文案里的箭头必须是「→」: 写成 ASCII 的 -> 会被渲染前的转义变成「-\>」。
+# 只看磁盘那一行，本机没有触发磁盘条目时跳过。
+if grep -qF 'disk /' "$TMP/out"; then
+    if grep -F 'disk /' "$TMP/out" | grep -qF -- '-\>'; then
+        bad "英文磁盘条目不出现被转义的箭头" "输出里有 -\\>: $(grep -F 'disk /' "$TMP/out" | head -n 1)"
+    else
+        ok "英文磁盘条目不出现被转义的箭头"
+    fi
+else
+    skipc "英文磁盘条目不出现被转义的箭头" "本机没有触发磁盘条目"
+fi
+
 runenv NO_COLOR=1 LC_ALL= LC_MESSAGES= LANG=zh_CN.UTF-8 -- show
 expect "show（LANG=zh_CN）：中文横幅" 0 out "+（" "-everything else is fine" "-next run" "-last login" "-same as last time" "-Needs attention" "-Changes" "~err"
 
