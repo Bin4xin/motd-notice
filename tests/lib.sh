@@ -6,6 +6,7 @@
 #
 # 提供:
 #   run <argv...>                          跑 $BIN，结果留在 $rc / $TMP/out / $TMP/err
+#   runenv [-i] <VAR=VAL...> -- <argv...>  带环境变量跑 $BIN（-i = 先清空环境；值里别带空格）
 #   ok <说明> / bad <说明> <原因> / skipc <说明> <原因>   记账
 #   expect <说明> <退出码> <out|err> <断言...>
 #       +文本  该流里必须出现
@@ -25,6 +26,28 @@ skip=0
 
 run() {
     "$BIN" "$@" >"$TMP/out" 2>"$TMP/err"
+    rc=$?
+}
+
+# 带环境变量跑: runenv [-i] VAR=VAL [VAR=VAL...] -- <argv...>
+#   -i  先清空环境（模拟 pam_motd 的 env -i 登录路径）
+#   VAR=VAL 里不要有空格；清空某个变量就写成 VAR=
+runenv() {
+    _opts=""
+    if [ "$1" = "-i" ]; then
+        _opts="-i"
+        shift
+    fi
+    _envs=""
+    while [ $# -gt 0 ] && [ "$1" != "--" ]; do
+        _envs="$_envs $1"
+        shift
+    done
+    if [ $# -gt 0 ]; then
+        shift
+    fi
+    # shellcheck disable=SC2086
+    env $_opts $_envs "$BIN" "$@" >"$TMP/out" 2>"$TMP/err"
     rc=$?
 }
 
