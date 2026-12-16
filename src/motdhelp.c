@@ -12,6 +12,8 @@
  *   - 语言由 enum 控制，默认中文、英文各打印一整块，中文在前;
  *   - -l / --lang <LANG> 取 cn（仅中文）或 eng（仅英文），非法值回退默认;
  *     它同时决定程序其他消息的语言;
+ *   - 横幅与 list 标签没有「双语」这一档，走 motdhelp_banner_lang():
+ *     -l > MOTD_NOTICE_LANG > 本机 locale > 中文;
  *   - 对齐只用 %-Ns，不用 \t; 字面量不在源码里直接换行，每行末尾写 \n。
  */
 
@@ -19,7 +21,9 @@
 
 #include "motdhelp.h"
 
+#include <ctype.h>
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -417,8 +421,9 @@ static void page_list(FILE *out, const char *prog, lang_t lang)
             "      [本周]  3 天内      琥珀\n"
             "      [稍后]  更晚        暗色\n");
         fprintf(out,
-            "  加 -l eng 时标签本身也换成英文：[overdue] / [today] / [this week] / [later]\n"
-            "  默认（中英双语）与 -l cn 保持上面这组中文标签\n");
+            "  标签语言与横幅一致，按 -l > MOTD_NOTICE_LANG > locale > 中文 决定:\n"
+            "      英文时换成 [overdue] / [today] / [this week] / [later]\n"
+            "      其余情况用上面这组中文标签\n");
         fprintf(out,
             "  横幅最多显示 %d 条，超出的折叠成「…还有 N 项」；list 永远显示全部\n"
             "  描述在打印前会转义反斜杠、反引号、竖线、&、尖括号，保护终端\n",
@@ -464,8 +469,9 @@ static void page_list(FILE *out, const char *prog, lang_t lang)
         "[本周]", "within 3 days", "amber",
         "[稍后]", "later", "dim");
     fprintf(out,
-        "  With -l eng the tags themselves are printed in English: [overdue] / [today] / [this week] / [later]\n"
-        "  The default (both) and -l cn keep the Chinese tags shown above\n");
+        "  The tags follow the banner language (-l > MOTD_NOTICE_LANG > locale > Chinese):\n"
+        "      in English they become [overdue] / [today] / [this week] / [later]\n"
+        "      otherwise you get the Chinese tags shown above\n");
     fprintf(out,
         "  The banner shows at most %d items and folds the rest into \"...and N more\"; list always shows all of them\n"
         "  The description is escaped (backslash, backtick, pipe, ampersand, angle brackets) before printing, to protect your terminal\n",
@@ -596,6 +602,17 @@ static void page_render(FILE *out, const char *prog, lang_t lang)
             "      NO_COLOR=1 %s render\n",
             prog);
 
+        print_heading(out, "语言:");
+        fprintf(out,
+            "  横幅只有一种语言，优先级从高到低:\n"
+            "      1. -l cn | -l eng\n"
+            "      2. 环境变量 MOTD_NOTICE_LANG=cn|eng\n"
+            "      3. 本机 locale: LC_ALL -> LC_MESSAGES -> LANG，zh* 中文、en* 英文\n"
+            "      4. 其它（C、POSIX、未知语言）一律中文\n"
+            "  登录路径由 pam_motd 用 env -i 调起，读不到 locale，所以默认是中文;\n"
+            "  想让登录横幅固定语言，在 %s/banner.conf 里写 BANNER_LANG=cn 或 BANNER_LANG=eng\n",
+            TODO_DIR);
+
         print_heading(out, "相关:");
         fprintf(out,
             "  %s show —— 强制展开，看看到底是哪一项\n"
@@ -644,6 +661,17 @@ static void page_render(FILE *out, const char *prog, lang_t lang)
         "      NO_COLOR=1 %s render\n",
         prog);
 
+    print_heading(out, "Language:");
+    fprintf(out,
+        "  The banner is printed in exactly one language, highest priority first:\n"
+        "      1. -l cn | -l eng\n"
+        "      2. environment MOTD_NOTICE_LANG=cn|eng\n"
+        "      3. the locale: LC_ALL -> LC_MESSAGES -> LANG, zh* Chinese, en* English\n"
+        "      4. anything else (C, POSIX, unknown) -> Chinese\n"
+        "  pam_motd runs the login path with env -i, so no locale is readable there and the banner stays Chinese;\n"
+        "  to pin the login banner, set BANNER_LANG=cn or BANNER_LANG=eng in %s/banner.conf\n",
+        TODO_DIR);
+
     print_heading(out, "See also:");
     fprintf(out,
         "  %s show -- force-expand, see what it is\n"
@@ -679,6 +707,10 @@ static void page_show(FILE *out, const char *prog, lang_t lang)
 
         print_heading(out, "权限:");
         fprintf(out, "  普通用户即可（只读，不写任何文件）\n");
+
+        print_heading(out, "语言:");
+        fprintf(out,
+            "  与 render 完全一致: -l > MOTD_NOTICE_LANG > locale（zh* 中文、en* 英文）> 中文\n");
 
         print_heading(out, "示例:");
         fprintf(out,
@@ -717,6 +749,10 @@ static void page_show(FILE *out, const char *prog, lang_t lang)
     print_heading(out, "Privileges:");
     fprintf(out, "  Any user (read-only, writes nothing)\n");
 
+    print_heading(out, "Language:");
+    fprintf(out,
+        "  Same as render: -l > MOTD_NOTICE_LANG > locale (zh* Chinese, en* English) > Chinese\n");
+
     print_heading(out, "Examples:");
     fprintf(out,
         "  %s show\n"
@@ -744,6 +780,7 @@ static void overview_block(FILE *out, const char *prog, lang_t lang)
         print_heading(out, "选项:");
         print_opts(out, LANG_CN);
         fprintf(out, "  -l 的取值: cn（仅中文）、eng（仅英文），其他值回退中英双语\n");
+        fprintf(out, "  横幅与 list 标签没有「双语」这一档: -l > MOTD_NOTICE_LANG > locale（zh* 中文、en* 英文）> 中文\n");
         print_heading(out, "子命令:");
         print_rows(out, CMDS, LANG_CN, 15);
         print_heading(out, "查看帮助:");
@@ -771,6 +808,7 @@ static void overview_block(FILE *out, const char *prog, lang_t lang)
     print_heading(out, "Options:");
     print_opts(out, LANG_ENG);
     fprintf(out, "  -l values: cn (Chinese only), eng (English only); anything else falls back to both\n");
+    fprintf(out, "  The banner and the list tags have no \"both\" mode: -l > MOTD_NOTICE_LANG > locale (zh* Chinese, en* English) > Chinese\n");
     print_heading(out, "Commands:");
     print_rows(out, CMDS, LANG_ENG, 15);
     print_heading(out, "Getting help:");
@@ -864,6 +902,56 @@ void print_help_cmd_to(FILE *out, const char *prog, const char *cmd, lang_t lang
 lang_t motdhelp_lang(void)
 {
     return g_lang;
+}
+
+/* locale 的语言部分是否以某两个字母开头（大小写不敏感） */
+static bool lang_starts_with(const char *locale, const char *prefix)
+{
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        int a = (unsigned char)locale[i];
+        int b = (unsigned char)prefix[i];
+        if (a == '\0')
+            return false;
+        if (tolower(a) != tolower(b))
+            return false;
+    }
+    return true;
+}
+
+lang_t motdhelp_banner_lang(void)
+{
+    const char *v;
+
+    /* 1. 显式 -l / --lang */
+    if (g_lang == LANG_CN || g_lang == LANG_ENG)
+        return g_lang;
+
+    /* 2. MOTD_NOTICE_LANG（cn / eng，其它取值忽略，继续看 locale） */
+    v = getenv("MOTD_NOTICE_LANG");
+    if (v != NULL && v[0] != '\0') {
+        if (strcmp(v, "cn") == 0)
+            return LANG_CN;
+        if (strcmp(v, "eng") == 0)
+            return LANG_ENG;
+    }
+
+    /* 3. 本机 locale: LC_ALL → LC_MESSAGES → LANG */
+    v = getenv("LC_ALL");
+    if (v == NULL || v[0] == '\0')
+        v = getenv("LC_MESSAGES");
+    if (v == NULL || v[0] == '\0')
+        v = getenv("LANG");
+    if (v != NULL && v[0] != '\0') {
+        if (lang_starts_with(v, "zh"))
+            return LANG_CN;
+        if (lang_starts_with(v, "en"))
+            return LANG_ENG;
+    }
+
+    /* 4. C / POSIX / 未知语言 / 登录路径的 env -i: 保持中文 */
+    return LANG_CN;
 }
 
 int motdhelp_is_subcommand(const char *s)
