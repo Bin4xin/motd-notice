@@ -1,0 +1,63 @@
+#!/bin/sh
+# /etc/update-motd.d/00-header —— SENTINEL 欢迎横幅 (0755, root:root)
+#
+# MOTD-NOTICE-SIMPLIFIED-HEADER
+#
+# 登录横幅的第一段：SENTINEL.T 平台欢迎信息。
+# 文案与版本号可在 /etc/motd-notice/banner.conf 里覆盖，改完重新登录即可生效。
+set -eu
+
+CONF="/etc/motd-notice/banner.conf"
+if [ -r "${CONF}" ]; then
+    # 配置写错也不应该让整个横幅挂掉
+    . "${CONF}" || true
+fi
+
+: "${BANNER_VERSION:=1.0.1}"
+: "${BANNER_TYPE:=@stable}"
+: "${BANNER_TITLE:=Welcome to Penetration Testing Platform}"
+: "${BANNER_FOR:=Authorized security professionals only}"
+: "${BANNER_CONTACT:=57884471+Bin4xin@users.noreply.github.com}"
+: "${BANNER_WARNING:=Unauthorized access or misuse is strictly prohibited and will be prosecuted.}"
+
+# 颜色：尊重 NO_COLOR 与 TERM=dumb。
+# 注意 pam_motd 生成 MOTD 时用 `env -i PATH=...`，TERM 在这条路径上必然为空，
+# 因此"没有 TERM"要按"支持颜色"处理，否则登录横幅永远是无色的。
+COLOR=1
+if [ -n "${NO_COLOR:-}" ]; then
+    COLOR=0
+elif [ -n "${TERM:-}" ] && [ "${TERM}" = "dumb" ]; then
+    COLOR=0
+fi
+
+if [ "${COLOR}" -eq 1 ]; then
+    ESC=$(printf '\033')
+    CY="${ESC}[0;36m"
+    RD="${ESC}[0;31m"
+    GN="${ESC}[0;32m"
+    RS="${ESC}[0m"
+else
+    CY=""
+    RD=""
+    GN=""
+    RS=""
+fi
+
+if [ -r /etc/os-release ]; then
+    . /etc/os-release
+fi
+OS_NAME="${PRETTY_NAME:-Linux}"
+
+printf '\n'
+printf '%s  --------- SENTINEL.T #%s%s ------------------------%s\n' "${CY}" "${BANNER_VERSION}" "${BANNER_TYPE}" "${RS}"
+printf '%s     :D %s%s\n' "${RD}" "${BANNER_TITLE}" "${RS}"
+printf '%s  -----------------------------------------------------------%s\n' "${CY}" "${RS}"
+printf '%s  * Running on Host: %s%s\n' "${GN}" "$(hostname)" "${RS}"
+printf '%s  * Date: %s%s\n' "${GN}" "$(date '+%Y-%m-%d %H:%M:%S')" "${RS}"
+printf '%s  * For: %s%s\n' "${GN}" "${BANNER_FOR}" "${RS}"
+printf '%s  * Contact: %s%s\n' "${GN}" "${BANNER_CONTACT}" "${RS}"
+printf '%s  * System: %s%s\n' "${GN}" "${OS_NAME}" "${RS}"
+printf '\n'
+printf '%s  WARNING: %s%s\n' "${RD}" "${BANNER_WARNING}" "${RS}"
+printf '%s  ----------------------------------------------------------------%s\n' "${RD}" "${RS}"
+printf '\n'
