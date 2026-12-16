@@ -12,7 +12,7 @@
 
 ```
 .
-├── Makefile                 编译 build/motdctl（motdctl.c + motdhelp.c）；make check 跑冒烟清单
+├── Makefile                 编译 build/motdctl（motdctl.c + motdhelp.c）；make check / sudo make e2e
 ├── install.sh               安装（备份原脚本、注册 systemd、关闭噪声脚本）
 ├── uninstall.sh             卸载
 ├── src/
@@ -20,7 +20,13 @@
 │   ├── motdhelp.c           帮助文案与中英消息输出（-l / --lang）
 │   └── motdhelp.h           帮助模块接口 + 两边共用的路径与上限常量
 ├── tests/
-│   └── smoke.sh             冒烟清单（make check 调用；不写任何系统文件）
+│   ├── lib.sh               两个测试脚本共用的小工具（run / expect / 汇总）
+│   ├── smoke.sh             冒烟清单（make check；只读，不写系统文件）
+│   └── e2e-root.sh          写入路径端到端自检（sudo make e2e；备份后原样恢复）
+├── docs/
+│   ├── README.md            文档导航
+│   ├── 01-SKILL.md          代理技能卡：模块边界、验证命令、硬约束、踩坑
+│   └── 02-repo-pr-commit.md 提交与 PR 规范
 └── files/
     ├── 00-header            SENTINEL 欢迎横幅（替换 Ubuntu 默认 ASCII 艺术）
     ├── banner.conf          横幅文案配置（安装为 /etc/motd-notice/banner.conf）
@@ -124,8 +130,14 @@ motdctl -l cn help add        # 只要中文的 add 页面
 | `motdctl add 2026-12-20 H 描述 -l eng` | **不生效**：`-l eng` 是描述的一部分，会原样落盘 |
 
 `-l` 同时决定**其他消息**的语言：参数缺失、日期 / 优先级非法、加锁与读写失败、
-未知子命令等 29 处 stderr 消息都是中英各一份格式串，按当前语言输出
-（默认双语时中英各一行）。`add` / `done` / `list` 的 stdout 提示目前仍是中文。
+未知子命令等 29 处 stderr 消息，以及 `add` / `done` / `list` 的 stdout 回执
+（`已添加待办` / `已完成待办` / `（没有待办）` / 损坏行提示）都是中英各一份格式串，
+按当前语言输出（默认双语时中英各一行）。
+
+`list` 的标签同理，但只在**显式 `-l eng`** 时换成英文
+（`[overdue]` / `[today]` / `[this week]` / `[later]`）；
+默认与 `-l cn` 保持 `[逾期]` / `[今天]` / `[本周]` / `[稍后]`，与横幅「待办」区一致。
+横幅本身（`render` / `show`）仍是中文。
 
 `add` / `done` / `list` / `collect` / `render` / `show` 六个子命令都有独立页面：
 
@@ -163,6 +175,21 @@ Argument 2/3: priority
 cc -O2 -Wall -Wextra -std=c11 -DMOTDHELP_STANDALONE -o motdhelp src/motdhelp.c
 ./motdhelp -l cn add
 ```
+
+## 自检
+
+```sh
+make check      # 冒烟清单 30 条：只读，不写任何系统文件，root 下也安全
+sudo make e2e   # 写入路径端到端：collect / add / list / done / 损坏行 / render / 定时器
+```
+
+`make check` 的用例全部停在参数校验阶段（非法日期、非法优先级、缺参数），
+不会碰 `todo.list`；两个脚本都可以指到别的二进制上跑：
+`sh tests/smoke.sh /usr/local/bin/motdctl`。
+
+`sudo make e2e` 会真实读写 `/etc/motd-notice/todo.list` 与 `/var/lib/motd-notice/last-seen`：
+先整份备份（含权限与属主），结束（成功、失败、中断）时原样恢复，
+并校验恢复结果与备份逐字节一致；不动 `banner.conf`、`disk.log`、`seen-ips` 与 systemd 单元。
 
 ## 状态目录
 
