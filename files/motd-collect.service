@@ -1,0 +1,22 @@
+[Unit]
+Description=收集分级登录横幅所需的系统状态
+Documentation=file:/usr/local/bin/motdctl
+After=local-fs.target
+ConditionPathIsExecutable=/usr/local/bin/motdctl
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/local/bin/motdctl collect
+TimeoutStartSec=300
+Nice=10
+IOSchedulingClass=idle
+IOSchedulingPriority=7
+
+# 加固：只允许写状态目录与持久化目录
+ProtectSystem=full
+ProtectHome=false
+PrivateTmp=yes
+NoNewPrivileges=yes
+ReadWritePaths=/run/motd-state /var/lib/motd-notice
