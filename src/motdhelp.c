@@ -417,6 +417,9 @@ static void page_list(FILE *out, const char *prog, lang_t lang)
             "      [本周]  3 天内      琥珀\n"
             "      [稍后]  更晚        暗色\n");
         fprintf(out,
+            "  加 -l eng 时标签本身也换成英文：[overdue] / [today] / [this week] / [later]\n"
+            "  默认（中英双语）与 -l cn 保持上面这组中文标签\n");
+        fprintf(out,
             "  横幅最多显示 %d 条，超出的折叠成「…还有 N 项」；list 永远显示全部\n"
             "  描述在打印前会转义反斜杠、反引号、竖线、&、尖括号，保护终端\n",
             TODO_MAX_SHOW);
@@ -460,6 +463,9 @@ static void page_list(FILE *out, const char *prog, lang_t lang)
         "[今天]", "due today", "amber",
         "[本周]", "within 3 days", "amber",
         "[稍后]", "later", "dim");
+    fprintf(out,
+        "  With -l eng the tags themselves are printed in English: [overdue] / [today] / [this week] / [later]\n"
+        "  The default (both) and -l cn keep the Chinese tags shown above\n");
     fprintf(out,
         "  The banner shows at most %d items and folds the rest into \"...and N more\"; list always shows all of them\n"
         "  The description is escaped (backslash, backtick, pipe, ampersand, angle brackets) before printing, to protect your terminal\n",
