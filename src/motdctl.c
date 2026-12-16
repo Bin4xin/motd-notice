@@ -2736,12 +2736,12 @@ static void build_changes(const store_t *st, items_t *out, time_t now)
                 if (weeks >= 0)
                     bfmt(buf, sizeof(buf),
                          "磁盘 /  %ld%% → %ld%% (+%ld%%/30天) · 预计 %ld 周写满",
-                         "disk /  %ld%% -> %ld%% (+%ld%%/30d) · full in about %ld week(s)",
+                         "disk /  %ld%% → %ld%% (+%ld%%/30d) · full in about %ld week(s)",
                          prev, pct, delta, weeks);
                 else
                     bfmt(buf, sizeof(buf),
                          "磁盘 /  %ld%% → %ld%% (+%ld%%/30天) · 增长平稳，暂不会写满",
-                         "disk /  %ld%% -> %ld%% (+%ld%%/30d) · growth is flat, no risk of filling up soon",
+                         "disk /  %ld%% → %ld%% (+%ld%%/30d) · growth is flat, no risk of filling up soon",
                          prev, pct, delta);
             } else {
                 bfmt(buf, sizeof(buf), "磁盘 /  %ld%% · 历史样本不足，暂无法预测写满时间",
