@@ -5,4 +5,20 @@
 # 真正的逻辑在 /usr/local/bin/motdctl 里，这里不 fork 任何额外进程。
 set -eu
 
+# 登录路径由 pam_motd 用 env -i 调起，LANG / LC_* / MOTD_NOTICE_LANG 都读不到，
+# motdctl 只能回退中文。要让登录横幅固定成某一种语言，在 banner.conf 里写：
+#     BANNER_LANG="cn"   或   BANNER_LANG="eng"
+# 其它取值一律忽略，按 motdctl 自己的规则走（-l > MOTD_NOTICE_LANG > locale > 中文）。
+CONF="/etc/motd-notice/banner.conf"
+if [ -r "${CONF}" ]; then
+    # 配置写错也不应该让整个横幅挂掉
+    . "${CONF}" || true
+fi
+
+case "${BANNER_LANG:-}" in
+    cn|eng)
+        exec /usr/local/bin/motdctl render -l "${BANNER_LANG}"
+        ;;
+esac
+
 exec /usr/local/bin/motdctl render
