@@ -97,6 +97,9 @@ install -d -m 0755 -o root -g root "${BINDIR}"
 install -d -m 0755 -o root -g root "${TODO_DIR}"
 install -d -m 0755 -o root -g root "${VAR_DIR}"
 install -d -m 0755 -o root -g root "${STATE_DIR}"
+# 最小容器/非 systemd 环境（如 ubuntu:24.04 docker）默认没有这两个目录
+install -d -m 0755 -o root -g root "${UNIT_DIR}"
+install -d -m 0755 -o root -g root "${TMPFILES_DIR}"
 
 # ---------------------------------------------------------------- 3. 安装二进制与文件
 log "安装二进制 ${BIN_DST} ..."

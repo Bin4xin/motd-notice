@@ -28,6 +28,12 @@ fi
 
 . "$(dirname "$0")/lib.sh"
 
+# ---- 目录准备 --------------------------------------------------------
+# 全新机器（CI Stage 6 在 ./install.sh 之前跑本脚本）上这三个目录都还不存在：
+# collect 落盘 / render 写 last-seen / 本脚本写 todo.list 都会因此失败。
+# install.sh 之后也会创建同样的目录，这里提前建不产生副作用。
+mkdir -p "$TODO_DIR" "$VAR_DIR" "$STATE_DIR"
+
 # ---- 备份与恢复 ------------------------------------------------------
 
 [ -f "$TODO_FILE" ] && cp -p "$TODO_FILE" "$TMP/todo.list"
