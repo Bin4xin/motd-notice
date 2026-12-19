@@ -2,7 +2,10 @@
 # install.sh —— 安装分级 SSH 登录横幅系统
 #
 # 用法：
-#   make && sudo ./install.sh
+#   make && sudo ./install.sh [--user <name>] [--keep-legacy]
+#
+#   --user <name>  用户级产物（备份目录）落到 <name> 家目录并校正属主；
+#                  目标 = --user > SUDO_USER > 执行身份；非 root 直接跑会自动 sudo 重入
 #
 # 安装内容：
 #   /usr/local/bin/motdctl            单二进制（collect/render/add/done/list）
@@ -50,16 +53,44 @@ NOISE_SCRIPTS="10-help-text 50-motd-news 50-landscape-sysinfo 91-contract-ua-esm
 # 需要保留时传 --keep-legacy。
 LEGACY_SCRIPTS="90-updates-available 92-unattended-upgrades 97-overlayroot 98-fsck-at-reboot 98-reboot-required"
 KEEP_LEGACY=0
-if [ "${1:-}" = "--keep-legacy" ]; then
-    KEEP_LEGACY=1
-fi
+TARGET_USER=""
 
 log()  { printf '[install] %s\n' "$*"; }
 warn() { printf '[install] 警告: %s\n' "$*" >&2; }
 die()  { printf '[install] 错误: %s\n' "$*" >&2; exit 1; }
 
 # ---------------------------------------------------------------- 0. 前置检查
-[ "$(id -u)" -eq 0 ] || die "请用 root 运行（sudo ./install.sh）"
+# 非 root → sudo 重入（参数未解析、原样传递；重入后 SUDO_USER 即目标用户）；
+# 非交互且无法免密 sudo → 优雅 fatal 并提示 sudo $0
+if [ "$(id -u)" -ne 0 ]; then
+    if sudo -n true 2>/dev/null; then
+        exec sudo -n "$0" "$@"
+    elif command -v sudo >/dev/null 2>&1 && [ -t 0 ]; then
+        exec sudo "$0" "$@"
+    else
+        die "需要 root 权限但当前无法免密 sudo：请改用 sudo $0（或配置 NOPASSWD）"
+    fi
+fi
+
+# ---------------------------------------------------------------- 参数解析
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --keep-legacy) KEEP_LEGACY=1; shift ;;
+        --user)        [ $# -ge 2 ] || die "--user 需要用户名参数"; TARGET_USER="$2"; shift 2 ;;
+        --user=*)      TARGET_USER="${1#--user=}"; shift ;;
+        *) die "未知参数: $1" ;;
+    esac
+done
+
+# 目标用户解析（--user > SUDO_USER > 执行身份，getent 校验）
+if [ -z "${TARGET_USER}" ]; then
+    TARGET_USER="$(id -un)"
+    if [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != "root" ]; then
+        TARGET_USER="${SUDO_USER}"
+    fi
+fi
+TARGET_HOME="$(getent passwd "${TARGET_USER}" 2>/dev/null | cut -d: -f6 || true)"
+[ -n "${TARGET_HOME}" ] || die "目标用户不存在: ${TARGET_USER}（getent 无法解析）"
 [ -d "${FILES_DIR}" ] || die "找不到 files 目录：${FILES_DIR}"
 
 if [ ! -x "${BIN_SRC}" ]; then
@@ -74,7 +105,7 @@ fi
 
 # ---------------------------------------------------------------- 1. 备份原有脚本
 STAMP="$(date +%Y%m%d-%H%M%S)"
-BACKUP_DIR="/root/motd-backup-${STAMP}"
+BACKUP_DIR="${TARGET_HOME}/motd-backup-${STAMP}"
 mkdir -p "${BACKUP_DIR}"
 log "备份目录：${BACKUP_DIR}"
 
@@ -90,6 +121,11 @@ for name in 00-header ${NOISE_SCRIPTS} ${LEGACY_SCRIPTS}; do
         || cp -L "${path}" "${BACKUP_DIR}/${name}"
     log "已备份 ${path}"
 done
+
+# cp -a 保留原属主（root）；目标非 root 时校正，避免其家目录出现 root 残留
+if [ "${TARGET_USER}" != "root" ]; then
+    chown -R "${TARGET_USER}:$(id -gn "${TARGET_USER}")" "${BACKUP_DIR}"
+fi
 
 # ---------------------------------------------------------------- 2. 目录
 log "创建目录 ..."
