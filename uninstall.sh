@@ -2,8 +2,9 @@
 # uninstall.sh —— 卸载分级 SSH 登录横幅系统
 #
 # 用法：
-#   sudo ./uninstall.sh            卸载程序，保留待办与历史数据
-#   sudo ./uninstall.sh --purge    连同 /etc/motd-notice 与 /var/lib/motd-notice 一并删除
+#   sudo ./uninstall.sh                 卸载程序，保留待办与历史数据
+#   sudo ./uninstall.sh --purge         连同 /etc/motd-notice 与 /var/lib/motd-notice 一并删除
+#   sudo ./uninstall.sh --user <name>   从 <name> 家目录找回备份（目标 = --user > SUDO_USER > 执行身份）
 set -eu
 
 PREFIX="/usr/local"
@@ -16,18 +17,44 @@ STATE_DIR="/run/motd-state"
 UNIT_DIR="/etc/systemd/system"
 TMPFILES_DIR="/etc/tmpfiles.d"
 
-PURGE=0
-if [ "${1:-}" = "--purge" ]; then
-    PURGE=1
-fi
-
 # 之前被关闭执行位的脚本，恢复标准权限
 NOISE_SCRIPTS="10-help-text 50-motd-news 50-landscape-sysinfo 91-contract-ua-esm-status 90-updates-available 92-unattended-upgrades 97-overlayroot 98-fsck-at-reboot 98-reboot-required"
 
 log()  { printf '[uninstall] %s\n' "$*"; }
 warn() { printf '[uninstall] 警告: %s\n' "$*" >&2; }
+die()  { printf '[uninstall] 错误: %s\n' "$*" >&2; exit 1; }
 
-[ "$(id -u)" -eq 0 ] || { printf '[uninstall] 错误: 请用 root 运行\n' >&2; exit 1; }
+# 非 root → sudo 重入（参数未解析、原样传递）；非交互且无法免密 → 优雅 fatal
+if [ "$(id -u)" -ne 0 ]; then
+    if sudo -n true 2>/dev/null; then
+        exec sudo -n "$0" "$@"
+    elif command -v sudo >/dev/null 2>&1 && [ -t 0 ]; then
+        exec sudo "$0" "$@"
+    else
+        die "需要 root 权限但当前无法免密 sudo：请改用 sudo $0（或配置 NOPASSWD）"
+    fi
+fi
+
+PURGE=0
+TARGET_USER=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --purge) PURGE=1; shift ;;
+        --user)  [ $# -ge 2 ] || die "--user 需要用户名参数"; TARGET_USER="$2"; shift 2 ;;
+        --user=*) TARGET_USER="${1#--user=}"; shift ;;
+        *) die "未知参数: $1" ;;
+    esac
+done
+
+# 目标用户解析（--user > SUDO_USER > 执行身份，getent 校验）
+if [ -z "${TARGET_USER}" ]; then
+    TARGET_USER="$(id -un)"
+    if [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != "root" ]; then
+        TARGET_USER="${SUDO_USER}"
+    fi
+fi
+TARGET_HOME="$(getent passwd "${TARGET_USER}" 2>/dev/null | cut -d: -f6 || true)"
+[ -n "${TARGET_HOME}" ] || die "目标用户不存在: ${TARGET_USER}（getent 无法解析）"
 
 # ---------------------------------------------------------------- 1. 停用定时器
 if command -v systemctl >/dev/null 2>&1; then
@@ -54,7 +81,13 @@ for name in ${NOISE_SCRIPTS}; do
 done
 
 # 从最早一次备份里取回原始的 00-header（最早的那份才是未被改动的原件）
-LATEST_BACKUP="$(ls -1d /root/motd-backup-* 2>/dev/null | sort | head -1 || true)"
+# 目标家目录优先；没有再回退 /root（历史安装的备份位置）
+BACKUP_HOME="${TARGET_HOME}"
+LATEST_BACKUP="$(ls -1d "${TARGET_HOME}"/motd-backup-* 2>/dev/null | sort | head -1 || true)"
+if [ -z "${LATEST_BACKUP}" ]; then
+    BACKUP_HOME="/root"
+    LATEST_BACKUP="$(ls -1d /root/motd-backup-* 2>/dev/null | sort | head -1 || true)"
+fi
 if [ -n "${LATEST_BACKUP}" ] && [ -e "${LATEST_BACKUP}/00-header" ]; then
     cp -a "${LATEST_BACKUP}/00-header" "${MOTD_DIR}/00-header"
     chmod 0755 "${MOTD_DIR}/00-header"
@@ -77,4 +110,4 @@ if command -v systemctl >/dev/null 2>&1; then
     systemctl reset-failed motd-collect.service 2>/dev/null || true
 fi
 
-log "卸载完成。原脚本备份保留在 /root/motd-backup-* 下。"
+log "卸载完成。原脚本备份保留在 ${BACKUP_HOME}/motd-backup-* 下。"
