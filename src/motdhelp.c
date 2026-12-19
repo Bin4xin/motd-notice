@@ -77,7 +77,11 @@ static const opt_t HELP_WORDS[] = {
 /* 权限 */
 static const opt_t PRIVS[] = {
     { "", "render / list",        "", "普通用户即可", "Any user" },
+#ifdef __APPLE__
+    { "", "add / done / collect", "", "普通用户即可（用户级目录）", "Any user (per-user directories)" },
+#else
     { "", "add / done / collect", "", "需要 root",    "Require root" },
+#endif
     { NULL, NULL, NULL, NULL, NULL }
 };
 
@@ -95,6 +99,9 @@ static const opt_t FILES[] = {
     { "", TODO_DIR "/banner.conf", "", "欢迎横幅文案",                 "Welcome banner text" },
     { "", STATE_DIR "/",           "", "采集状态（tmpfs，重启后重建）", "Collected state (tmpfs)" },
     { "", VAR_DIR "/",             "", "折叠用的上次渲染哈希",         "Hashes used for folding" },
+    { "", "MOTD_NOTICE_STATE_DIR / _VAR_DIR / _TODO_DIR", "",
+      "覆盖上面三个目录（用户级安装 / 免 root 自测）",
+      "Override the three directories above (per-user install / rootless self-test)" },
     { NULL, NULL, NULL, NULL, NULL }
 };
 
@@ -513,6 +520,12 @@ static void page_collect(FILE *out, const char *prog, lang_t lang)
             "  采集失败只影响自己那一项，不会让整次采集失败\n"
             "  %s 在 tmpfs 上，重启后自动清空（由 tmpfiles.d 重建）\n",
             STATE_DIR);
+#ifdef __APPLE__
+        fprintf(out,
+            "  macOS：只有 meta / disk / updates / git / lastlog 有对应实现，\n"
+            "  其余采集器（reboot / fsck / backup / failed-units / cert / ssh-fail / cron）\n"
+            "  在 macOS 没有对应机制，恒为空，不会谎报\n");
+#endif
 
         print_heading(out, "什么时候手动跑:");
         fprintf(out,
@@ -542,6 +555,12 @@ static void page_collect(FILE *out, const char *prog, lang_t lang)
         "  A failing collector only affects its own entry, never the whole run\n"
         "  %s lives on tmpfs and is emptied on reboot (recreated by tmpfiles.d)\n",
         STATE_DIR);
+#ifdef __APPLE__
+    fprintf(out,
+        "  macOS: only meta / disk / updates / git / lastlog are implemented;\n"
+        "  the remaining collectors (reboot / fsck / backup / failed-units / cert /\n"
+        "  ssh-fail / cron) have no macOS equivalent and stay empty instead of lying\n");
+#endif
 
     print_heading(out, "When to run it manually:");
     fprintf(out,

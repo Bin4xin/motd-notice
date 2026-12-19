@@ -13,8 +13,19 @@
  * 约束：仅 POSIX C + libc，无第三方依赖；render 路径不 fork 任何子进程。
  */
 
-#define _XOPEN_SOURCE 700
-#define _DEFAULT_SOURCE
+/*
+ * 特性宏：
+ *   Linux 走 _XOPEN_SOURCE 700（strptime / strtok_r / localtime_r 等）。
+ *   macOS 不能定义 _XOPEN_SOURCE —— 那会把 sys/sysctl.h 依赖的 u_int / u_char /
+ *   u_short 等 BSD 类型藏起来（真机 clang 12 实测报 unknown type name）；
+ *   _DARWIN_C_SOURCE 才是 macOS 上「POSIX + BSD + Darwin」的正确开关。
+ */
+#ifdef __APPLE__
+#  define _DARWIN_C_SOURCE 1
+#else
+#  define _XOPEN_SOURCE 700
+#  define _DEFAULT_SOURCE
+#endif
 
 #include <ctype.h>
 #include <dirent.h>
@@ -36,20 +47,72 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
-#include <unistd.h>
-#include <utmp.h>
 
-/* 帮助文案、-l 语言解析、中英消息; 同时带来 PROG_VERSION / STATE_DIR / VAR_DIR /
- * TODO_DIR / TODO_FILE / TODO_MAX_SHOW / TODO_DESC_MAX 这几个两边共用的常量 */
+/* macOS 没有 O_DIRECTORY；目录用 O_RDONLY 打开即可（后面的 fsync 失败也无妨）。 */
+#ifndef O_DIRECTORY
+#  define O_DIRECTORY 0
+#endif
+#include <unistd.h>
+#ifdef __APPLE__
+#  include <sys/sysctl.h>
+#  include <sys/time.h>
+#else
+#  include <utmp.h>
+#endif
+
+/* 帮助文案、-l 语言解析、中英消息; 同时带来 PROG_VERSION / MOTD_STATE_DIR /
+ * MOTD_VAR_DIR / MOTD_TODO_DIR / TODO_MAX_SHOW / TODO_DESC_MAX 这几个两边共用的常量 */
 #include "motdhelp.h"
 
 #define PROG          "motdctl"
 
-/* 路径常量 */
-#define LAST_SEEN_FILE VAR_DIR "/last-seen"
-#define SEEN_IPS_FILE  VAR_DIR "/seen-ips"
-#define DISK_LOG_FILE  VAR_DIR "/disk.log"
-#define TODO_LOCK      TODO_DIR "/.todo.lock"
+/*
+ * 运行时路径：环境变量优先（用户级安装 / 免 root 自测），否则用平台默认。
+ *
+ * motdhelp.h 里的 STATE_DIR / VAR_DIR / TODO_DIR / TODO_FILE 是给帮助文案用的
+ * 编译期字面量；这里把同名宏换成运行时取值，调用点一行都不用改。
+ */
+static const char *motd_dir(const char *envname, const char *dflt)
+{
+    const char *v = getenv(envname);
+
+    return (v && v[0] != '\0') ? v : dflt;
+}
+
+/* 拼 <dir>/<name>；八个缓冲区轮转，同一条语句里用几个派生路径也不会互相覆盖。 */
+static const char *motd_path(const char *envname, const char *dflt, const char *name)
+{
+    static char bufs[8][PATH_MAX];
+    static int idx;
+    char *b = bufs[idx];
+
+    idx = (idx + 1) % 8;
+    if (snprintf(b, sizeof(bufs[0]), "%s/%s", motd_dir(envname, dflt), name) >= (int)sizeof(bufs[0]))
+        b[0] = '\0';
+    return b;
+}
+
+#undef STATE_DIR
+#undef VAR_DIR
+#undef TODO_DIR
+#undef TODO_FILE
+#define STATE_DIR (motd_dir("MOTD_NOTICE_STATE_DIR", MOTD_STATE_DIR))
+#define VAR_DIR   (motd_dir("MOTD_NOTICE_VAR_DIR",   MOTD_VAR_DIR))
+#define TODO_DIR  (motd_dir("MOTD_NOTICE_TODO_DIR",  MOTD_TODO_DIR))
+#define TODO_FILE (motd_path("MOTD_NOTICE_TODO_DIR", MOTD_TODO_DIR, "todo.list"))
+
+/* 路径常量（同样走运行时目录） */
+#define LAST_SEEN_FILE (motd_path("MOTD_NOTICE_VAR_DIR", MOTD_VAR_DIR, "last-seen"))
+#define SEEN_IPS_FILE  (motd_path("MOTD_NOTICE_VAR_DIR", MOTD_VAR_DIR, "seen-ips"))
+#define DISK_LOG_FILE  (motd_path("MOTD_NOTICE_VAR_DIR", MOTD_VAR_DIR, "disk.log"))
+#define TODO_LOCK      (motd_path("MOTD_NOTICE_TODO_DIR", MOTD_TODO_DIR, ".todo.lock"))
+
+/* 家目录根：Linux 是 /home，macOS 是 /Users。 */
+#ifdef __APPLE__
+#  define HOME_ROOT "/Users"
+#else
+#  define HOME_ROOT "/home"
+#endif
 
 /* 行为常量 */
 #define DISK_LOG_MAX_LINES 20000
@@ -1158,10 +1221,35 @@ static bool write_state(const char *name, const sb_t *body)
 
 /* ---- 00-meta ---------------------------------------------------- */
 
+/* 取系统启动时间（epoch 秒）；失败返回 0。 */
+static int64_t boot_time_epoch(void)
+{
+#ifdef __APPLE__
+    struct timeval tv;
+    size_t len = sizeof(tv);
+    int mib[2] = { CTL_KERN, KERN_BOOTTIME };
+
+    memset(&tv, 0, sizeof(tv));
+    if (sysctl(mib, 2, &tv, &len, NULL, 0) == 0)
+        return (int64_t)tv.tv_sec;
+    return 0;
+#else
+    char *content = read_file("/proc/stat", NULL);
+    int64_t boot = 0;
+
+    if (content) {
+        char *p = strstr(content, "\nbtime ");
+        if (p)
+            boot = (int64_t)strtoll(p + 7, NULL, 10);
+        free(content);
+    }
+    return boot;
+#endif
+}
+
 static void collect_meta(sb_t *out)
 {
     char host[256];
-    char *content;
     int64_t boot_time = 0;
     int64_t uptime = 0;
 
@@ -1169,18 +1257,20 @@ static void collect_meta(sb_t *out)
         snprintf(host, sizeof(host), "unknown");
     host[sizeof(host) - 1] = '\0';
 
-    content = read_file("/proc/stat", NULL);
-    if (content) {
-        char *p = strstr(content, "\nbtime ");
-        if (p)
-            boot_time = (int64_t)strtoll(p + 7, NULL, 10);
-        free(content);
+    boot_time = boot_time_epoch();
+#ifdef __APPLE__
+    /* macOS 没有 /proc/uptime：运行时长 = 现在 - 启动时间。 */
+    if (boot_time > 0)
+        uptime = (int64_t)time(NULL) - boot_time;
+#else
+    {
+        char *content = read_file("/proc/uptime", NULL);
+        if (content) {
+            uptime = (int64_t)strtoll(content, NULL, 10);
+            free(content);
+        }
     }
-    content = read_file("/proc/uptime", NULL);
-    if (content)
-        uptime = (int64_t)strtoll(content, NULL, 10);
-    if (content)
-        free(content);
+#endif
 
     state_line_num(out, "meta.collected_at", (long)time(NULL));
     state_line(out, "meta.hostname", host);
@@ -1371,17 +1461,18 @@ static void collect_backup(sb_t *out)
     char detail[512] = "";
     bool present = false;
     bool timer_present = false;
+    int rc_svc = -1, rc_tmr = -1;
 
     {
         char *argv[] = { "systemctl", "show", "backup.service",
                          "-p", "LoadState", "-p", "Result", "-p", "ExecMainStatus",
                          "-p", "ExecMainExitTimestamp", NULL };
-        (void)run_cmd(argv, &svc, NULL, CMD_TIMEOUT_MS);
+        rc_svc = run_cmd(argv, &svc, NULL, CMD_TIMEOUT_MS);
     }
     {
         char *argv[] = { "systemctl", "show", "backup.timer",
                          "-p", "LoadState", "-p", "ActiveState", NULL };
-        (void)run_cmd(argv, &tmr, NULL, CMD_TIMEOUT_MS);
+        rc_tmr = run_cmd(argv, &tmr, NULL, CMD_TIMEOUT_MS);
     }
 
     if (svc) {
@@ -1394,11 +1485,18 @@ static void collect_backup(sb_t *out)
         char tload[64] = "";
         (void)systemctl_prop(tmr, "LoadState", tload, sizeof(tload));
         (void)systemctl_prop(tmr, "ActiveState", active_state, sizeof(active_state));
-        if (strcmp(tload, "not-found") != 0)
+        if (rc_tmr == 0 && tload[0] != '\0' && strcmp(tload, "not-found") != 0)
             timer_present = true;
     }
 
-    present = (strcmp(load_state, "not-found") != 0) || timer_present;
+    /*
+     * 只有 systemctl 真的答上来了才算「本机有备份单元」。
+     * 查询失败（macOS 没有 systemd、精简容器没有 systemctl、D-Bus 挂了）时
+     * load_state 是空串，旧逻辑会把它当成 present，渲染出
+     * 「备份定时器从未成功执行 · 数据可能未被保护」的假告警 —— 真机实测踩到过。
+     */
+    present = (rc_svc == 0 && load_state[0] != '\0' && strcmp(load_state, "not-found") != 0)
+              || timer_present;
 
     if (present && ts[0] != '\0')
         last_epoch = parse_local_datetime(ts);
@@ -1711,6 +1809,92 @@ static void collect_certs(sb_t *out)
 
 /* ---- 40-updates ------------------------------------------------- */
 
+#ifdef __APPLE__
+/* softwareupdate -l 要走网络，实测十几秒；给足超时，采集本来就是慢路径。 */
+#define SW_UPDATE_TIMEOUT_MS 120000
+#define BREW_TIMEOUT_MS      240000
+
+/* ASCII 大小写不敏感的子串查找（不依赖 strcasestr 的可见性）。 */
+static bool contains_ci(const char *hay, const char *needle)
+{
+    size_t nlen = strlen(needle);
+    size_t i;
+
+    if (nlen == 0)
+        return true;
+    for (i = 0; hay[i] != '\0'; i++) {
+        size_t j;
+        for (j = 0; j < nlen; j++) {
+            char a = hay[i + j], b = needle[j];
+            if (a == '\0')
+                return false;
+            if (a >= 'A' && a <= 'Z')
+                a = (char)(a - 'A' + 'a');
+            if (b >= 'A' && b <= 'Z')
+                b = (char)(b - 'A' + 'a');
+            if (a != b)
+                break;
+        }
+        if (j == nlen)
+            return true;
+    }
+    return false;
+}
+
+static void collect_updates(sb_t *out)
+{
+    long total = 0, security = 0, brew_outdated = 0;
+    char *buf = NULL;
+    char *argv[] = { "softwareupdate", "-l", NULL };
+
+    /*
+     * 输出形如：
+     *   Software Update found the following new or updated software:
+     *   * Label: macOS Catalina Security Update 2026-001-10.15.8
+     *        Title: ..., Recommended: YES, Action: restart,
+     * 没有更新时是 "No new software available."。
+     */
+    if (run_cmd(argv, &buf, NULL, SW_UPDATE_TIMEOUT_MS) == 0 && buf) {
+        char *line, *save = NULL;
+        for (line = strtok_r(buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+            while (*line == ' ' || *line == '\t')
+                line++;
+            if (strncmp(line, "* Label:", 8) != 0)
+                continue;
+            total++;
+            if (contains_ci(line, "security"))
+                security++;
+        }
+    }
+    free(buf);
+
+    /*
+     * brew outdated 要拉 JSON API（真机实测 80s+），默认不采；
+     * 需要时设 MOTD_NOTICE_BREW=1。只认「单个包名」行，滤掉 brew 的进度/警告噪声。
+     */
+    {
+        const char *want = getenv("MOTD_NOTICE_BREW");
+        if (want && want[0] == '1') {
+            char *b2 = NULL;
+            char *argv2[] = { "env", "HOMEBREW_NO_AUTO_UPDATE=1", "brew", "outdated", "--quiet", NULL };
+            if (run_cmd(argv2, &b2, NULL, BREW_TIMEOUT_MS) == 0 && b2) {
+                char *line, *save = NULL;
+                for (line = strtok_r(b2, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+                    if (line[0] == '\0' || strchr(line, ' ') != NULL || strchr(line, '\t') != NULL)
+                        continue;
+                    brew_outdated++;
+                }
+            }
+            free(b2);
+        }
+    }
+
+    state_line_num(out, "updates.total", total + brew_outdated);
+    state_line_num(out, "updates.security", security);
+    state_line_num(out, "updates.esm", 0);
+    state_line_num(out, "updates.brew", brew_outdated);
+}
+#else
 static void collect_updates(sb_t *out)
 {
     char *content = read_file("/var/lib/update-notifier/updates-available", NULL);
@@ -1768,6 +1952,8 @@ static void collect_updates(sb_t *out)
     state_line_num(out, "updates.security", security);
     state_line_num(out, "updates.esm", esm);
 }
+
+#endif /* __APPLE__ */
 
 /* ---- 41-ssh-fail ------------------------------------------------ */
 
@@ -1896,6 +2082,136 @@ static void mask_ip(const char *ip, char *buf, size_t bufsz)
     snprintf(buf, bufsz, "%s", ip);
 }
 
+/* 记录并比对登录来源：写 seen-ips，返回是否新来源与已见来源数量。 */
+static void track_seen_ip(const char *host, bool *new_ip, long *seen_count)
+{
+    char *seen;
+    bool found = false;
+    long count = 0;
+
+    *new_ip = false;
+    *seen_count = 0;
+    if (!host || host[0] == '\0')
+        return;
+
+    seen = read_file(SEEN_IPS_FILE, NULL);
+    if (seen) {
+        char *line, *save = NULL;
+        for (line = strtok_r(seen, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+            count++;
+            if (strcmp(line, host) == 0)
+                found = true;
+        }
+        free(seen);
+    }
+    *seen_count = count;
+
+    if (!found) {
+        *new_ip = true;
+        if (mkdir_p(VAR_DIR, 0755)) {
+            int fd = open(SEEN_IPS_FILE, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+            if (fd >= 0) {
+                char rec[300];
+                int n = snprintf(rec, sizeof(rec), "%s\n", host);
+                if (n > 0)
+                    (void)!write(fd, rec, (size_t)n);
+                close(fd);
+            }
+        }
+    }
+}
+
+#ifdef __APPLE__
+/*
+ * 解析 last 的 "Sat Dec 19 18:54"（没有年份）→ epoch。
+ * 年份先取今年；算出来比现在还晚（跨年日志）就回退一年。
+ */
+static int64_t parse_last_datetime(const char *s, time_t now)
+{
+    struct tm tm, cur;
+    time_t t;
+
+    memset(&tm, 0, sizeof(tm));
+    tm.tm_isdst = -1;
+    if (strptime(s, "%a %b %d %H:%M", &tm) == NULL)
+        return -1;
+    if (localtime_r(&now, &cur) == NULL)
+        return -1;
+    tm.tm_year = cur.tm_year;
+    t = mktime(&tm);
+    if (t == (time_t)-1)
+        return -1;
+    if ((int64_t)t > (int64_t)now + 86400) {
+        tm.tm_year -= 1;
+        t = mktime(&tm);
+        if (t == (time_t)-1)
+            return -1;
+    }
+    return (int64_t)t;
+}
+
+static void collect_lastlog(sb_t *out)
+{
+    char *argv[] = { "last", NULL };
+    char *buf = NULL;
+    int64_t last = 0;
+    char host[256] = "";
+    char user[64] = "";
+    bool new_ip = false;
+    long seen_count = 0;
+    long lines = 0;
+
+    /*
+     * macOS 没有 /var/log/wtmp，utmpx 里的 ut_host 也全是空的（真机实测），
+     * 只有 `last` 的文本输出带来源地址，所以解析它。
+     * 行格式：<user> <tty> [host] <周> <月> <日> <HH:MM> ...
+     * 只认带 host 的行 —— 与 Linux 版「只统计远程登录」的口径一致。
+     */
+    if (run_cmd(argv, &buf, NULL, CMD_TIMEOUT_MS) == 0 && buf) {
+        char *line, *save = NULL;
+
+        for (line = strtok_r(buf, "\n", &save); line && lines < 400;
+             line = strtok_r(NULL, "\n", &save)) {
+            char *tok[24];
+            char *tsave = NULL, *t;
+            char when[128];
+            size_t ntok = 0, i;
+
+            lines++;
+            for (t = strtok_r(line, " \t", &tsave); t && ntok < 24; t = strtok_r(NULL, " \t", &tsave))
+                tok[ntok++] = t;
+            if (ntok < 4)
+                continue;
+
+            /* 找「周 月 日 时:分」起点：带 host 的行在第 4 个 token（i == 3）。 */
+            for (i = 2; i + 3 < ntok; i++) {
+                int64_t ep;
+
+                snprintf(when, sizeof(when), "%s %s %s %s",
+                         tok[i], tok[i + 1], tok[i + 2], tok[i + 3]);
+                ep = parse_last_datetime(when, time(NULL));
+                if (ep <= 0)
+                    continue;
+                if (i == 3 && ep > last) {
+                    last = ep;
+                    snprintf(user, sizeof(user), "%s", tok[0]);
+                    snprintf(host, sizeof(host), "%s", tok[2]);
+                }
+                break;
+            }
+        }
+    }
+    free(buf);
+
+    track_seen_ip(host, &new_ip, &seen_count);
+
+    state_line_num(out, "lastlog.last_epoch", (long)last);
+    state_line(out, "lastlog.last_user", user);
+    state_line(out, "lastlog.last_ip", host);
+    state_line_num(out, "lastlog.new_ip", new_ip ? 1 : 0);
+    state_line_num(out, "lastlog.seen_count", seen_count);
+}
+#else
 static void collect_lastlog(sb_t *out)
 {
     FILE *fp;
@@ -1922,32 +2238,7 @@ static void collect_lastlog(sb_t *out)
         fclose(fp);
     }
 
-    if (host[0] != '\0') {
-        char *seen = read_file(SEEN_IPS_FILE, NULL);
-        bool found = false;
-        if (seen) {
-            char *line, *save = NULL;
-            for (line = strtok_r(seen, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
-                seen_count++;
-                if (strcmp(line, host) == 0)
-                    found = true;
-            }
-            free(seen);
-        }
-        if (!found) {
-            new_ip = true;
-            if (mkdir_p(VAR_DIR, 0755)) {
-                int fd = open(SEEN_IPS_FILE, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
-                if (fd >= 0) {
-                    char rec2[300];
-                    int n = snprintf(rec2, sizeof(rec2), "%s\n", host);
-                    if (n > 0)
-                        (void)!write(fd, rec2, (size_t)n);
-                    close(fd);
-                }
-            }
-        }
-    }
+    track_seen_ip(host, &new_ip, &seen_count);
 
     state_line_num(out, "lastlog.last_epoch", (long)last);
     state_line(out, "lastlog.last_user", user);
@@ -1955,6 +2246,8 @@ static void collect_lastlog(sb_t *out)
     state_line_num(out, "lastlog.new_ip", new_ip ? 1 : 0);
     state_line_num(out, "lastlog.seen_count", seen_count);
 }
+
+#endif /* __APPLE__ */
 
 /* ---- 50-git ----------------------------------------------------- */
 
@@ -1992,6 +2285,56 @@ static long git_unpushed_count(const char *dir)
     return n;
 }
 
+#ifdef __APPLE__
+/* macOS 上放仓库的常见容器目录（相对家目录）。 */
+static const char *const DARWIN_REPO_CONTAINERS[] = {
+    "Desktop", "Documents", "Projects", "Developer", "src", "Code", NULL
+};
+
+/* 扫 <user>/<container>/<repo>/.git；口径与主循环一致（只统计有未推送提交的仓库）。 */
+static void git_scan_container(const char *user, const char *container,
+                               sb_t *out, long *repos, long *commits, int *checked)
+{
+    char dir[PATH_MAX];
+    DIR *d;
+    struct dirent *de;
+
+    if (*checked >= GIT_MAX_REPOS)
+        return;
+    if (snprintf(dir, sizeof(dir), "%s/%s", user, container) >= (int)sizeof(dir))
+        return;
+    d = opendir(dir);
+    if (!d)
+        return;
+    while ((de = readdir(d)) != NULL && *checked < GIT_MAX_REPOS) {
+        char repo[PATH_MAX];
+        char gitdir[PATH_MAX];
+        long n;
+
+        if (de->d_name[0] == '.')
+            continue;
+        if (snprintf(repo, sizeof(repo), "%s/%s", dir, de->d_name) >= (int)sizeof(repo))
+            continue;
+        if (snprintf(gitdir, sizeof(gitdir), "%s/.git", repo) >= (int)sizeof(gitdir))
+            continue;
+        if (!path_exists(gitdir))
+            continue;
+        n = git_unpushed_count(repo);
+        (*checked)++;
+        if (n > 0) {
+            sb_t key;
+            sb_init(&key);
+            sb_printf(&key, "git.repo.%s", repo);
+            state_line_num(out, key.data ? key.data : "git.repo", n);
+            sb_free(&key);
+            (*repos)++;
+            *commits += n;
+        }
+    }
+    closedir(d);
+}
+#endif /* __APPLE__ */
+
 static void collect_git(sb_t *out)
 {
     long repos = 0;
@@ -2002,14 +2345,14 @@ static void collect_git(sb_t *out)
     size_t i;
     DIR *d;
 
-    d = opendir("/home");
+    d = opendir(HOME_ROOT);
     if (d) {
         struct dirent *de;
         while ((de = readdir(d)) != NULL && nusers < 64) {
             char path[PATH_MAX];
             if (de->d_name[0] == '.')
                 continue;
-            if (snprintf(path, sizeof(path), "/home/%s", de->d_name) >= (int)sizeof(path))
+            if (snprintf(path, sizeof(path), "%s/%s", HOME_ROOT, de->d_name) >= (int)sizeof(path))
                 continue;
             users[nusers] = strdup(path);
             if (!users[nusers])
@@ -2052,10 +2395,24 @@ static void collect_git(sb_t *out)
         }
         closedir(ud);
     }
+#ifdef __APPLE__
+    /*
+     * macOS 的仓库很少直接放在家目录根下，普遍在 ~/Desktop、~/Documents 之类的
+     * 容器目录里（真机实测 ~/Desktop/oh-my-sentinel-zsh 就扫不到）。
+     * 只在 macOS 多看这一层，Linux 的扫描口径保持原样。
+     */
+    for (i = 0; i < nusers && checked < GIT_MAX_REPOS; i++) {
+        size_t c;
+        for (c = 0; DARWIN_REPO_CONTAINERS[c] != NULL && checked < GIT_MAX_REPOS; c++)
+            git_scan_container(users[i], DARWIN_REPO_CONTAINERS[c], out, &repos, &commits, &checked);
+    }
+#endif
+
     for (i = 0; i < nusers; i++)
         free(users[i]);
 
-    /* /root 下的仓库 */
+#ifndef __APPLE__
+    /* /root 下的仓库（macOS 没有 /root） */
     if (checked < GIT_MAX_REPOS) {
         DIR *rd = opendir("/root");
         if (rd) {
@@ -2088,6 +2445,7 @@ static void collect_git(sb_t *out)
             closedir(rd);
         }
     }
+#endif /* !__APPLE__ */
 
     state_line_num(out, "git.repos", repos);
     state_line_num(out, "git.commits", commits);
@@ -2248,15 +2606,23 @@ static bool valid_date(int y, int m, int d)
     return d <= lim;
 }
 
+/*
+ * 优先级字段必须是「整个字段就是一个字母」：H/h、M/m、L/l。
+ *
+ * 旧实现只看首字符，于是描述只要以 h/m/l 开头（例如 "macOS 横幅联调"、"hello"）
+ * 就会被当成优先级吃掉 —— 描述被吞掉不说，一旦剩下的字段全是「优先级」，
+ * 描述缓冲区从未分配，后面 desc.data[end] = '\0' 直接写空指针（真机 ASan 实测 SIGSEGV）。
+ */
 static int prio_of(const char *s)
 {
-    if (s[0] == 'H' || s[0] == 'h')
-        return 0;
-    if (s[0] == 'M' || s[0] == 'm')
-        return 1;
-    if (s[0] == 'L' || s[0] == 'l')
-        return 2;
-    return -1;
+    if (s[0] == '\0' || s[1] != '\0')
+        return -1;
+    switch (s[0]) {
+    case 'H': case 'h': return 0;
+    case 'M': case 'm': return 1;
+    case 'L': case 'l': return 2;
+    default: return -1;
+    }
 }
 
 /*
@@ -2279,6 +2645,8 @@ static bool parse_todo_line(const char *line, todo_t *t)
     nf = split_escaped(line, fields, 64);
     if (nf < 3) {
         free_fields(fields, nf);
+        free(t->raw);
+        t->raw = NULL;
         return false;
     }
 
@@ -2286,6 +2654,8 @@ static bool parse_todo_line(const char *line, todo_t *t)
     if (!date_s || sscanf(date_s, "%d-%d-%d", &y, &m, &d) != 3 || !valid_date(y, m, d)) {
         free(date_s);
         free_fields(fields, nf);
+        free(t->raw);
+        t->raw = NULL;
         return false;
     }
     free(date_s);
@@ -2307,13 +2677,17 @@ static bool parse_todo_line(const char *line, todo_t *t)
     }
     if (t->prio < 0) {
         free_fields(fields, nf);
+        free(t->raw);
+        t->raw = NULL;
         return false;
     }
 
     /* 剩余字段拼回描述 */
     {
         sb_t desc;
-        size_t begin, end;
+        sb_t clean;
+        const char *base;
+
         sb_init(&desc);
         for (i = idx; i < nf; i++) {
             if (i > idx)
@@ -2326,21 +2700,28 @@ static bool parse_todo_line(const char *line, todo_t *t)
                 sb_free(&one);
             }
         }
-        /* 去掉首尾空白 */
-        begin = 0;
-        end = desc.len;
-        while (begin < end && (desc.data[begin] == ' ' || desc.data[begin] == '\t'))
-            begin++;
-        while (end > begin && (desc.data[end - 1] == ' ' || desc.data[end - 1] == '\t'))
-            end--;
-        {
-            sb_t clean;
-            sb_init(&clean);
+
+        /*
+         * 描述可能一个字节都没有（日期后面全是优先级字段），此时 desc.data 仍是 NULL；
+         * 旧代码无条件写 desc.data[end] = '\0'，等于往空指针写 —— 必须先判空。
+         */
+        sb_init(&clean);
+        if (desc.data) {
+            size_t begin = 0;
+            size_t end = desc.len;
+
+            while (begin < end && (desc.data[begin] == ' ' || desc.data[begin] == '\t'))
+                begin++;
+            while (end > begin && (desc.data[end - 1] == ' ' || desc.data[end - 1] == '\t'))
+                end--;
             desc.data[end] = '\0';
-            sanitize_text(begin <= end ? desc.data + begin : "", &clean);
-            t->desc = clean.data ? strdup(clean.data) : strdup("");
-            sb_free(&clean);
+            base = desc.data + begin;
+        } else {
+            base = "";
         }
+        sanitize_text(base, &clean);
+        t->desc = clean.data ? strdup(clean.data) : strdup("");
+        sb_free(&clean);
         sb_free(&desc);
     }
 
@@ -3285,11 +3666,17 @@ static int cmd_render(bool force)
 /* ------------------------------------------------------------------ */
 
 /* 取文件锁，避免并发写入。 */
-static int lock_take(const char *path, bool blocking)
+/*
+ * 取文件写锁。busy 非 NULL 时，区分「锁被别的进程占用」（EACCES/EAGAIN）与
+ * 「根本打不开 / 其他错误」，前者置 *busy = true。
+ */
+static int lock_take_ex(const char *path, bool blocking, bool *busy)
 {
     int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     struct flock fl;
 
+    if (busy)
+        *busy = false;
     if (fd < 0)
         return -1;
     memset(&fl, 0, sizeof(fl));
@@ -3298,10 +3685,17 @@ static int lock_take(const char *path, bool blocking)
     fl.l_start = 0;
     fl.l_len = 0;
     if (fcntl(fd, blocking ? F_SETLKW : F_SETLK, &fl) != 0) {
+        if (busy && (errno == EACCES || errno == EAGAIN))
+            *busy = true;
         close(fd);
         return -1;
     }
     return fd;
+}
+
+static int lock_take(const char *path, bool blocking)
+{
+    return lock_take_ex(path, blocking, NULL);
 }
 
 static void lock_release(int fd)
@@ -3321,25 +3715,48 @@ static int cmd_collect(void)
     int lockfd = -1;
     char lockpath[PATH_MAX];
     sb_t b;
-    int64_t boot_time = 0;
-    char *content;
+    int64_t boot_time;
 
     if (!mkdir_p(STATE_DIR, 0755)) {
         motdhelp_msg(stderr, PROG, "无法创建状态目录 %s: %s", "cannot create state directory %s: %s", STATE_DIR, strerror(errno));
         return 1;
     }
     snprintf(lockpath, sizeof(lockpath), "%s/.lock", STATE_DIR);
-    lockfd = lock_take(lockpath, true);
+    /*
+     * 采集锁最多等 10 秒（20 次 × 0.5 秒）。
+     *
+     * 旧实现是无限期阻塞（F_SETLKW）：只要另一个采集进程卡住，当前进程就永远挂着。
+     * macOS 真机上实测踩到过 —— LaunchAgent 的 collect 与安装脚本里的 collect 并发，
+     * 两个进程一起挂死。拿不到锁说明别人正在采，状态本来就是新的，直接跳过更安全；
+     * 不是争用（打不开锁文件等）时沿用旧行为：警告后不带锁继续。
+     */
+    {
+        bool busy = false;
+        int tries;
+
+        for (tries = 0; tries < 20; tries++) {
+            lockfd = lock_take_ex(lockpath, false, &busy);
+            if (lockfd >= 0 || !busy)
+                break;
+            {
+                struct timespec ts;
+                ts.tv_sec = 0;
+                ts.tv_nsec = 500000000L; /* 0.5 秒 */
+                (void)nanosleep(&ts, NULL);
+            }
+        }
+        if (lockfd < 0 && busy) {
+            motdhelp_msg(stderr, PROG,
+                         "已有采集进程在运行（%s 被占用），本次跳过",
+                         "another collect is running (%s is locked), skipping this run",
+                         lockpath);
+            return 0;
+        }
+    }
     if (lockfd < 0)
         motdhelp_msg(stderr, PROG, "警告：无法获取采集锁，可能与其他采集进程并发", "warning: cannot take the collect lock, possibly concurrent with another collect");
 
-    content = read_file("/proc/stat", NULL);
-    if (content) {
-        char *p = strstr(content, "\nbtime ");
-        if (p)
-            boot_time = (int64_t)strtoll(p + 7, NULL, 10);
-        free(content);
-    }
+    boot_time = boot_time_epoch();
 
     sb_init(&b);
     collect_meta(&b);

@@ -22,13 +22,15 @@
 | `tests/lib.sh` | `smoke.sh` 与 `e2e-root.sh` 共用的小工具：`run` / `runenv`（带环境变量，`-i` 清空环境）/ `expect` / 记账 / 汇总 |
 | `tests/smoke.sh` | 冒烟清单的自动化版本，`make check` 调用；只读不写系统文件，root 下也安全 |
 | `tests/e2e-root.sh` | 写入路径端到端自检，`sudo make e2e` 调用；备份 `todo.list` 与 `last-seen`，结束原样恢复并校验 |
-| `install.sh` / `uninstall.sh` | 安装（备份旧脚本、注册 systemd、关闭噪声脚本）与卸载 |
+| `install.sh` / `uninstall.sh` | Linux 系统级安装（备份旧脚本、注册 systemd、关闭噪声脚本）与卸载；Darwin 上自动 `exec` 到下面两个脚本 |
+| `install-darwin.sh` / `uninstall-darwin.sh` | macOS 用户级安装/卸载（免 root：LaunchAgent 采集 + `~/.zprofile` 渲染，目录落家目录） |
 
 边界约定：
 
 - **帮助文案只改 `src/motdhelp.c`**，`motdctl.c` 只调用 `print_help*` / `motdhelp_msg` / `motdhelp_parse_lang` / `motdhelp_banner_lang`；
 - 共用常量只在 `src/motdhelp.h` 定义一份，`motdctl.c` 不再重复 `#define`；
-- **横幅文案只改 `src/motdctl.c`**：字面量用 `bt(cn, eng)`，带格式串用 `bfmt(buf, sz, cn_fmt, eng_fmt, ...)` 或 `sb_printf_l(sb, cn_fmt, eng_fmt, ...)`，中英两份共用同一组参数。
+- **横幅文案只改 `src/motdctl.c`**：字面量用 `bt(cn, eng)`，带格式串用 `bfmt(buf, sz, cn_fmt, eng_fmt, ...)` 或 `sb_printf_l(sb, cn_fmt, eng_fmt, ...)`，中英两份共用同一组参数；
+- **平台差异只加 `#ifdef __APPLE__` 分支**，Linux 行为保持逐字节不变；macOS 上没有对应机制的采集器一律留空，不许用假数据顶替。
 
 ## 构建与验证
 

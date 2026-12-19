@@ -20,8 +20,21 @@ typedef enum {
  */
 #define PROG_VERSION   "1.0.0"
 
-#define STATE_DIR      "/run/motd-state"
-#define VAR_DIR        "/var/lib/motd-notice"
+/*
+ * 平台默认路径。
+ * macOS 没有 /run，也没有 tmpfiles.d，采集状态放 /var/run；
+ * 三个目录都能用环境变量覆盖（用户级安装 / 免 root 自测），见 motdctl.c。
+ */
+#if defined(__APPLE__)
+#  define MOTD_STATE_DIR "/var/run/motd-notice"
+#else
+#  define MOTD_STATE_DIR "/run/motd-state"
+#endif
+#define MOTD_VAR_DIR   "/var/lib/motd-notice"
+#define MOTD_TODO_DIR  "/etc/motd-notice"
+
+#define STATE_DIR      MOTD_STATE_DIR
+#define VAR_DIR        MOTD_VAR_DIR
 /*
  * 待办清单所在目录。
  *
@@ -29,7 +42,7 @@ typedef enum {
  * "/etc/motd.d:/run/motd.d:/usr/lib/motd.d"，登录时会把这些目录下的文件
  * 原样打印到横幅里（/etc/pam.d/sshd 第 34 行 pam_motd.so noupdate）。
  */
-#define TODO_DIR       "/etc/motd-notice"
+#define TODO_DIR       MOTD_TODO_DIR
 #define TODO_FILE      TODO_DIR "/todo.list"
 
 #define TODO_MAX_SHOW  5

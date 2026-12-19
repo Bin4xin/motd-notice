@@ -19,12 +19,18 @@
 #   /var/lib/motd-notice/             持久化状态（last-seen / seen-ips / disk.log）
 set -eu
 
-# 仅支持 Linux：依赖 update-motd.d（PAM 动态 motd）+ systemd 单元 + apt 系工具
-# （macOS 登录横幅机制不同，请只用 oh-my-mimo-zsh 装提示符）
+# Linux：系统级安装（update-motd.d + systemd，需要 root）
+# macOS：没有 update-motd.d / systemd / pam_exec，登录那一刻跑不了 render，
+#        改走用户级安装（LaunchAgent 采集 + ~/.zprofile 渲染，免 root）
+# 其它平台：不支持
 case "$(uname -s)" in
     Linux) ;;
+    Darwin)
+        printf '[install] 检测到 macOS：改用用户级安装（免 root）→ install-darwin.sh\n'
+        exec "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/install-darwin.sh" "$@"
+        ;;
     *)
-        printf '[install] 错误: motd-notice 仅支持 Linux（依赖 update-motd.d + systemd），当前平台 %s 不支持\n' "$(uname -s)" >&2
+        printf '[install] 错误: motd-notice 仅支持 Linux 与 macOS，当前平台 %s 不支持\n' "$(uname -s)" >&2
         exit 1
         ;;
 esac

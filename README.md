@@ -13,8 +13,10 @@
 ```
 .
 ├── Makefile                 编译 build/motdctl（motdctl.c + motdhelp.c）；make check / sudo make e2e
-├── install.sh               安装（备份原脚本、注册 systemd、关闭噪声脚本）
-├── uninstall.sh             卸载
+├── install.sh               Linux 系统级安装（备份原脚本、注册 systemd、关闭噪声脚本）；macOS 上自动转 install-darwin.sh
+├── uninstall.sh             Linux 系统级卸载；macOS 上自动转 uninstall-darwin.sh
+├── install-darwin.sh        macOS 用户级安装（免 root：LaunchAgent 采集 + ~/.zprofile 渲染）
+├── uninstall-darwin.sh      macOS 用户级卸载（--purge 连同数据目录一起删）
 ├── src/
 │   ├── motdctl.c            采集、渲染、待办等全部逻辑
 │   ├── motdhelp.c           帮助文案与中英消息输出（-l / --lang）
@@ -78,6 +80,71 @@ make && sudo ./install.sh
 sudo ./uninstall.sh            # 保留待办与历史数据
 sudo ./uninstall.sh --purge    # 一并删除 /etc/motd-notice 与 /var/lib/motd-notice
 ```
+
+## macOS（用户级，免 root）
+
+macOS 没有 `/etc/update-motd.d`、没有 systemd，PAM 里也没有 `pam_exec` / `pam_motd`
+（真机 10.15.7：`/usr/lib/pam` 下两者都不存在），**登录那一刻没有任何钩子能跑
+`motdctl render`**。所以 macOS 换成等价的用户级机制，全程不需要 sudo：
+
+| 角色 | Linux | macOS |
+|---|---|---|
+| 慢采集 | `motd-collect.timer`（systemd，root） | LaunchAgent `com.sentinel.motd-notice`（`RunAtLoad` + `StartInterval`） |
+| 快渲染 | `/etc/update-motd.d/45-notice` → `motdctl render` | `~/.zprofile` 钩子 → `motdctl render`（仅当 stdout 是 tty） |
+| 二进制 | `/usr/local/bin/motdctl` | `~/.local/bin/motdctl` |
+| 状态 | `/run/motd-state` + `/var/lib/motd-notice` | `~/.local/state/motd-notice/{state,var}` |
+| 待办 | `/etc/motd-notice/todo.list` | `~/.config/motd-notice/todo.list` |
+
+```sh
+make                      # 编译（需要 Xcode CLT 的 cc / make）
+./install-darwin.sh       # 免 root；./install.sh 在 Darwin 上会自动转到它
+./uninstall-darwin.sh     # 卸载；--purge 连同数据目录一起删
+```
+
+安装顺序：装二进制 → 建目录 → 写 LaunchAgent → **先跑一次 `collect`**（放在
+`launchctl bootstrap` 之前，避免和 `RunAtLoad` 抢采集锁）→ 加载 LaunchAgent →
+备份 `~/.zprofile` 后追加钩子：
+
+```sh
+# >>> motd-notice (sentinel) >>>
+export MOTD_NOTICE_STATE_DIR="…/.local/state/motd-notice/state"
+export MOTD_NOTICE_VAR_DIR="…/.local/state/motd-notice/var"
+export MOTD_NOTICE_TODO_DIR="…/.config/motd-notice"
+if [ -t 1 ] && [ -x "$HOME/.local/bin/motdctl" ]; then
+    "$HOME/.local/bin/motdctl" render 2>/dev/null
+fi
+# <<< motd-notice (sentinel) <<<
+```
+
+参数：`--no-hook`（不改 `~/.zprofile`）、`--interval <秒>`（默认 900，最小 60）。
+
+### macOS 上的采集器覆盖范围
+
+| 采集器 | macOS 实现 |
+|---|---|
+| `00-meta` | `sysctl kern.boottime` + `gethostname`（没有 `/proc`） |
+| `21-disk` | 与 Linux 相同（`statvfs`） |
+| `40-updates` | `softwareupdate -l`，按 `* Label:` 计数，行内含 `security` 记为安全更新；`brew outdated` 默认不采（真机实测 80s+ 且带 JSON API 噪声），需要时设 `MOTD_NOTICE_BREW=1` |
+| `42-lastlog` | 解析 `last` 文本输出（macOS 的 `utmpx` 里 `ut_host` 全空、也没有 `/var/log/wtmp`），只认带来源地址的行 |
+| `50-git` | `/Users/*/<repo>`，另外对 `~/Desktop`、`~/Documents`、`~/Projects`、`~/Developer`、`~/src`、`~/Code` 各多看一层 |
+| `10-reboot` `11-fsck` `20-backup` `30-failed-units` `31-cert-expiry` `41-ssh-fail` `51-cron` | macOS 没有对应机制，恒为空 —— **不会谎报**（`systemctl` 查不到时 `backup.present=0`） |
+
+### 目录可以用环境变量覆盖
+
+三个目录都能覆盖（Linux 上同样有效），用户级安装与免 root 自测都靠它：
+
+```sh
+MOTD_NOTICE_STATE_DIR=/tmp/s MOTD_NOTICE_VAR_DIR=/tmp/v MOTD_NOTICE_TODO_DIR=/tmp/t \
+  ./build/motdctl collect
+```
+
+### macOS 已知限制
+
+* **非登录 shell 不读 `~/.zprofile`**（例如 `ssh host motdctl list`）：要么自己 export
+  上面三个变量，要么用 `zsh -l -c '…'`；
+* 每次采集要跑一次 `softwareupdate -l`（真机 15–30 秒），所以慢采集放在 LaunchAgent 里，
+  登录路径只跑 `render`；
+* 采集锁最多等 10 秒：另一个 `collect` 正在跑时本次直接跳过（exit 0），不会互相挂死。
 
 ## 命令
 
@@ -236,6 +303,9 @@ sudo make e2e   # 写入路径端到端 37 条：collect / add / list / done / �
 
 每个采集器都是独立文件、原子写入（临时文件 + `rename`），
 采集失败只影响自己那一项，不会让整次采集失败。
+
+三个目录都可以用环境变量覆盖：`MOTD_NOTICE_STATE_DIR` / `MOTD_NOTICE_VAR_DIR` /
+`MOTD_NOTICE_TODO_DIR`（用户级安装、免 root 自测；未设置时用平台默认值）。
 
 ## 折叠机制
 

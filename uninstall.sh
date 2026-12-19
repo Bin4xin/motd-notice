@@ -7,11 +7,15 @@
 #   sudo ./uninstall.sh --user <name>   从 <name> 家目录找回备份（目标 = --user > SUDO_USER > 执行身份）
 set -eu
 
-# 仅支持 Linux（与 install.sh 同闸）
+# Linux：系统级卸载；macOS：用户级卸载（与 install.sh 同闸）
 case "$(uname -s)" in
     Linux) ;;
+    Darwin)
+        printf '[uninstall] 检测到 macOS：改用用户级卸载 → uninstall-darwin.sh\n'
+        exec "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/uninstall-darwin.sh" "$@"
+        ;;
     *)
-        printf '[uninstall] 错误: motd-notice 仅支持 Linux，当前平台 %s 不支持\n' "$(uname -s)" >&2
+        printf '[uninstall] 错误: motd-notice 仅支持 Linux 与 macOS，当前平台 %s 不支持\n' "$(uname -s)" >&2
         exit 1
         ;;
 esac
