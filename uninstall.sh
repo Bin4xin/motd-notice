@@ -7,6 +7,15 @@
 #   sudo ./uninstall.sh --user <name>   从 <name> 家目录找回备份（目标 = --user > SUDO_USER > 执行身份）
 set -eu
 
+# 仅支持 Linux（与 install.sh 同闸）
+case "$(uname -s)" in
+    Linux) ;;
+    *)
+        printf '[uninstall] 错误: motd-notice 仅支持 Linux，当前平台 %s 不支持\n' "$(uname -s)" >&2
+        exit 1
+        ;;
+esac
+
 PREFIX="/usr/local"
 BINDIR="${PREFIX}/bin"
 MOTD_DIR="/etc/update-motd.d"
