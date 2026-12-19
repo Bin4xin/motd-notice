@@ -9,6 +9,8 @@ set -eu
 LABEL="com.sentinel.motd-notice"
 BINDIR="${HOME}/.local/bin"
 BIN_DST="${BINDIR}/motdctl"
+HEADER_DST="${BINDIR}/motd-header"
+LOGIN_DST="${BINDIR}/motd-login"
 BASE="${HOME}/.local/state/motd-notice"
 VAR_DIR="${BASE}/var"
 TODO_DIR="${HOME}/.config/motd-notice"
@@ -61,15 +63,17 @@ if [ -f "${ZPROFILE}" ] && grep -qF "${HOOK_BEGIN}" "${ZPROFILE}"; then
         $0 == e { skip = 0; next }
         skip != 1 { print }
     ' "${ZPROFILE}" > "${ZPROFILE}.new"
-    mv "${ZPROFILE}.new" "${ZPROFILE}"
+    # 用 cat > 而不是 mv，保住原文件的权限与属主
+    cat "${ZPROFILE}.new" > "${ZPROFILE}"
+    rm -f "${ZPROFILE}.new"
     log "已从 ${ZPROFILE} 移除登录钩子（备份在 ${ZPROFILE}.bak.*）"
 else
     log "${ZPROFILE} 里没有登录钩子，跳过"
 fi
 
 # ---------------------------------------------------------------- 3. 删除二进制
-rm -f "${BIN_DST}"
-log "已删除 ${BIN_DST}"
+rm -f "${BIN_DST}" "${HEADER_DST}" "${LOGIN_DST}"
+log "已删除 ${BIN_DST}、${HEADER_DST}、${LOGIN_DST}"
 
 # ---------------------------------------------------------------- 4. 数据
 if [ "${PURGE}" -eq 1 ]; then

@@ -17,7 +17,7 @@
 | `src/motdctl.c` | 采集（`collect`）、渲染（`render` / `show`）、待办（`add` / `done` / `list`）、`main` 的参数分发；横幅文案的 `bt()` / `bfmt()` / `sb_printf_l()` 双语二选一 |
 | `src/motdhelp.c` | 全部帮助文案（总览 + 六个子命令页面）、中英消息输出、`-l` / `--lang` 解析、`motdhelp_banner_lang()`；`MOTDHELP_STANDALONE` 下自带 `main`，可单独编译预览 |
 | `src/motdhelp.h` | `lang_t` 与帮助、消息、横幅语言接口声明；两边共用的常量 `PROG_VERSION` / `STATE_DIR` / `VAR_DIR` / `TODO_DIR` / `TODO_FILE` / `TODO_MAX_SHOW` / `TODO_DESC_MAX` |
-| `files/` | 安装到系统的 `00-header`、`45-notice`（会读 `banner.conf` 的 `BANNER_LANG` 并传 `-l`）、`banner.conf`、`motd-collect.service`、`motd-collect.timer`、`motd-notice.conf` |
+| `files/` | 安装到系统的 `00-header`、`45-notice`（会读 `banner.conf` 的 `BANNER_LANG` 并传 `-l`）、`banner.conf`、`motd-collect.service`、`motd-collect.timer`、`motd-notice.conf`；另有 macOS 用户级的 `motd-header` / `motd-login`（只解析 `banner.conf`，不 source） |
 | `Makefile` | 编译 `build/motdctl`（同时编译 `motdctl.c` 与 `motdhelp.c`）；`make check`、`make e2e`、`make install`、`make clean` |
 | `tests/lib.sh` | `smoke.sh` 与 `e2e-root.sh` 共用的小工具：`run` / `runenv`（带环境变量，`-i` 清空环境）/ `expect` / 记账 / 汇总 |
 | `tests/smoke.sh` | 冒烟清单的自动化版本，`make check` 调用；只读不写系统文件，root 下也安全 |
@@ -31,6 +31,7 @@
 - 共用常量只在 `src/motdhelp.h` 定义一份，`motdctl.c` 不再重复 `#define`；
 - **横幅文案只改 `src/motdctl.c`**：字面量用 `bt(cn, eng)`，带格式串用 `bfmt(buf, sz, cn_fmt, eng_fmt, ...)` 或 `sb_printf_l(sb, cn_fmt, eng_fmt, ...)`，中英两份共用同一组参数；
 - **平台差异只加 `#ifdef __APPLE__` 分支**，Linux 行为保持逐字节不变；macOS 上没有对应机制的采集器一律留空，不许用假数据顶替。
+- **macOS 上受 TCC 保护的目录（`~/Desktop`、`~/Documents`、`~/Downloads`）默认不碰**：LaunchAgent 一旦访问就会卡在授权弹窗上，必须由用户显式打开（`MOTD_NOTICE_GIT_PROTECTED=1` + 完全磁盘访问权限）。
 
 ## 构建与验证
 

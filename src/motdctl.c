@@ -2288,8 +2288,43 @@ static long git_unpushed_count(const char *dir)
 #ifdef __APPLE__
 /* macOS 上放仓库的常见容器目录（相对家目录）。 */
 static const char *const DARWIN_REPO_CONTAINERS[] = {
-    "Desktop", "Documents", "Projects", "Developer", "src", "Code", NULL
+    "Projects", "Developer", "src", "Code", NULL
 };
+
+/* ~/Desktop、~/Documents、~/Downloads 受 macOS TCC（隐私与安全性）保护。 */
+static const char *const DARWIN_PROTECTED_CONTAINERS[] = {
+    "Desktop", "Documents", "Downloads", NULL
+};
+
+static bool darwin_is_protected_container(const char *name)
+{
+    size_t i;
+
+    for (i = 0; DARWIN_PROTECTED_CONTAINERS[i] != NULL; i++)
+        if (strcmp(name, DARWIN_PROTECTED_CONTAINERS[i]) == 0)
+            return true;
+    return false;
+}
+
+/*
+ * 要不要扫 TCC 保护目录（~/Desktop、~/Documents、~/Downloads）。
+ *
+ * 默认不扫。LaunchAgent 由 launchd 拉起、没有 GUI 会话，可执行文件一旦 open /
+ * opendir 这些目录，macOS 会弹授权框并把进程挂住 —— 真机实测 collect 卡在 open()
+ * 里十几分钟不返回（tccd 日志：kTCCServiceSystemPolicyAllFiles does not allow
+ * prompting; returning denied）。
+ *
+ * 需要扫的时候：给 ~/.local/bin/motdctl 授予「完全磁盘访问权限」，再设
+ * MOTD_NOTICE_GIT_PROTECTED=1（空或 0 = 不扫）。
+ */
+static bool darwin_scan_protected(void)
+{
+    const char *v = getenv("MOTD_NOTICE_GIT_PROTECTED");
+
+    if (v == NULL || v[0] == '\0' || strcmp(v, "0") == 0)
+        return false;
+    return true;
+}
 
 /* 扫 <user>/<container>/<repo>/.git；口径与主循环一致（只统计有未推送提交的仓库）。 */
 static void git_scan_container(const char *user, const char *container,
@@ -2344,6 +2379,9 @@ static void collect_git(sb_t *out)
     size_t nusers = 0;
     size_t i;
     DIR *d;
+#ifdef __APPLE__
+    bool scan_protected = darwin_scan_protected();
+#endif
 
     d = opendir(HOME_ROOT);
     if (d) {
@@ -2375,6 +2413,11 @@ static void collect_git(sb_t *out)
 
             if (de->d_name[0] == '.')
                 continue;
+#ifdef __APPLE__
+            /* TCC 保护目录默认不碰（见 darwin_scan_protected 的注释） */
+            if (!scan_protected && darwin_is_protected_container(de->d_name))
+                continue;
+#endif
             if (snprintf(repo, sizeof(repo), "%s/%s", users[i], de->d_name) >= (int)sizeof(repo))
                 continue;
             if (snprintf(gitdir, sizeof(gitdir), "%s/.git", repo) >= (int)sizeof(gitdir))
@@ -2397,14 +2440,20 @@ static void collect_git(sb_t *out)
     }
 #ifdef __APPLE__
     /*
-     * macOS 的仓库很少直接放在家目录根下，普遍在 ~/Desktop、~/Documents 之类的
+     * macOS 的仓库很少直接放在家目录根下，普遍在 ~/Projects、~/Developer 之类的
      * 容器目录里（真机实测 ~/Desktop/oh-my-sentinel-zsh 就扫不到）。
      * 只在 macOS 多看这一层，Linux 的扫描口径保持原样。
+     * ~/Desktop、~/Documents、~/Downloads 受 TCC 保护，默认跳过（见
+     * darwin_scan_protected），设 MOTD_NOTICE_GIT_PROTECTED=1 才扫。
      */
     for (i = 0; i < nusers && checked < GIT_MAX_REPOS; i++) {
         size_t c;
         for (c = 0; DARWIN_REPO_CONTAINERS[c] != NULL && checked < GIT_MAX_REPOS; c++)
             git_scan_container(users[i], DARWIN_REPO_CONTAINERS[c], out, &repos, &commits, &checked);
+        if (scan_protected) {
+            for (c = 0; DARWIN_PROTECTED_CONTAINERS[c] != NULL && checked < GIT_MAX_REPOS; c++)
+                git_scan_container(users[i], DARWIN_PROTECTED_CONTAINERS[c], out, &repos, &commits, &checked);
+        }
     }
 #endif
 
@@ -3710,12 +3759,53 @@ static void lock_release(int fd)
     }
 }
 
+/*
+ * 采集看门狗：任何一个采集器卡住（TCC 授权弹窗、失效的网络挂载、FIFO 等）都不该
+ * 让 LaunchAgent / systemd 永远挂着。超时后静默退出（exit 0），下个间隔自动重试。
+ * 默认 300 秒，可用 MOTD_NOTICE_COLLECT_TIMEOUT 覆盖（正整数秒，其余取值忽略）。
+ */
+static void collect_watchdog(int sig)
+{
+    static const char msg[] =
+        "motdctl: collect timed out, aborting (will retry on the next interval)\n"
+        "motdctl: 采集超时，已中止（下次间隔自动重试）\n";
+    ssize_t n;
+
+    (void)sig;
+    n = write(STDERR_FILENO, msg, sizeof(msg) - 1);
+    (void)n;
+    _exit(0);
+}
+
+static void collect_arm_watchdog(void)
+{
+    const char *v = getenv("MOTD_NOTICE_COLLECT_TIMEOUT");
+    long sec = 300;
+    struct sigaction sa;
+
+    if (v != NULL && v[0] != '\0') {
+        char *end = NULL;
+        long n = strtol(v, &end, 10);
+
+        if (end != v && *end == '\0' && n > 0)
+            sec = n;
+    }
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = collect_watchdog;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0; /* 不设 SA_RESTART：被信号打断的阻塞系统调用必须能退出 */
+    (void)sigaction(SIGALRM, &sa, NULL);
+    alarm((unsigned int)sec);
+}
+
 static int cmd_collect(void)
 {
     int lockfd = -1;
     char lockpath[PATH_MAX];
     sb_t b;
     int64_t boot_time;
+
+    collect_arm_watchdog();
 
     if (!mkdir_p(STATE_DIR, 0755)) {
         motdhelp_msg(stderr, PROG, "无法创建状态目录 %s: %s", "cannot create state directory %s: %s", STATE_DIR, strerror(errno));

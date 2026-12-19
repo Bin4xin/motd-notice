@@ -1,0 +1,60 @@
+#!/bin/sh
+# ~/.local/bin/motd-login —— 登录横幅入口（用户级）
+#
+# 依次输出两段，与 Linux 的 update-motd.d 顺序一致：
+#   1. 欢迎头部  motd-header（读 banner.conf 的 BANNER_* 文案）
+#   2. 通知面板  motdctl render（需要时按 BANNER_LANG 传 -l）
+#
+# 面板语言：在 banner.conf 里写 BANNER_LANG="cn" 或 "eng"（与 Linux 的 45-notice 同规则，
+# 其它取值忽略，按 motdctl 自己的 -l > MOTD_NOTICE_LANG > locale > 中文 走）。
+# 配置同样只解析不 source，写坏了也不会让横幅挂掉。
+set -eu
+
+SELF_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+HEADER="${SELF_DIR}/motd-header"
+MOTDCTL="${SELF_DIR}/motdctl"
+CONF="${MOTD_NOTICE_TODO_DIR:-${HOME}/.config/motd-notice}/banner.conf"
+
+BANNER_LANG=""
+if [ -r "${CONF}" ]; then
+    BANNER_LANG="$(awk '
+        {
+            line = $0
+            sub(/^[ \t]+/, "", line)
+            if (line ~ /^#/) next
+            eq = index(line, "=")
+            if (eq == 0) next
+            k = substr(line, 1, eq - 1)
+            sub(/[ \t]+$/, "", k)
+            if (k != "BANNER_LANG") next
+            v = substr(line, eq + 1)
+            sub(/^[ \t]+/, "", v)
+            if (v ~ /^"/) {
+                sub(/^"/, "", v)
+                i = index(v, "\"")
+                if (i > 0) v = substr(v, 1, i - 1)
+            } else {
+                sub(/[ \t#].*$/, "", v)
+                sub(/[ \t]+$/, "", v)
+            }
+            print v
+            exit
+        }
+    ' "${CONF}" 2>/dev/null || true)"
+fi
+
+if [ -x "${HEADER}" ]; then
+    "${HEADER}" 2>/dev/null || true
+fi
+
+if [ ! -x "${MOTDCTL}" ]; then
+    exit 0
+fi
+
+case "${BANNER_LANG}" in
+    cn|eng)
+        exec "${MOTDCTL}" render -l "${BANNER_LANG}"
+        ;;
+esac
+
+exec "${MOTDCTL}" render

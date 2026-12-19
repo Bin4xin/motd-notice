@@ -1,0 +1,102 @@
+#!/bin/sh
+# ~/.local/bin/motd-header —— SENTINEL 欢迎横幅（用户级）
+#
+# Linux 上对应 /etc/update-motd.d/00-header；这里读用户级配置：
+#   ${MOTD_NOTICE_TODO_DIR:-$HOME/.config/motd-notice}/banner.conf
+# 文案与版本号改完立即生效：重新登录即可看到。
+#
+# 配置只解析 BANNER_* 赋值，不 source —— 写坏了也不会拖垮横幅。
+set -eu
+
+CONF="${MOTD_NOTICE_TODO_DIR:-${HOME}/.config/motd-notice}/banner.conf"
+
+# 读 banner.conf 里某个键的值：支持 KEY="值"（含空格）与 KEY=值 两种写法，
+# # 开头的行与行尾注释都跳过。找不到返回空串。
+conf_get() {
+    [ -r "${CONF}" ] || return 0
+    awk -v key="$1" '
+        {
+            line = $0
+            sub(/^[ \t]+/, "", line)
+            if (line ~ /^#/) next
+            eq = index(line, "=")
+            if (eq == 0) next
+            k = substr(line, 1, eq - 1)
+            sub(/[ \t]+$/, "", k)
+            if (k != key) next
+            v = substr(line, eq + 1)
+            sub(/^[ \t]+/, "", v)
+            if (v ~ /^"/) {
+                sub(/^"/, "", v)
+                i = index(v, "\"")
+                if (i > 0) v = substr(v, 1, i - 1)
+            } else {
+                sub(/[ \t#].*$/, "", v)
+                sub(/[ \t]+$/, "", v)
+            }
+            print v
+            exit
+        }
+    ' "${CONF}" 2>/dev/null
+}
+
+BANNER_VERSION="$(conf_get BANNER_VERSION)"
+BANNER_TYPE="$(conf_get BANNER_TYPE)"
+BANNER_TITLE="$(conf_get BANNER_TITLE)"
+BANNER_FOR="$(conf_get BANNER_FOR)"
+BANNER_CONTACT="$(conf_get BANNER_CONTACT)"
+BANNER_WARNING="$(conf_get BANNER_WARNING)"
+
+: "${BANNER_VERSION:=1.0.1}"
+: "${BANNER_TYPE:=@stable}"
+: "${BANNER_TITLE:=Welcome to Penetration Testing Platform}"
+: "${BANNER_FOR:=Authorized security professionals only}"
+: "${BANNER_CONTACT:=57884471+Bin4xin@users.noreply.github.com}"
+: "${BANNER_WARNING:=Unauthorized access or misuse is strictly prohibited and will be prosecuted.}"
+
+# 颜色：尊重 NO_COLOR 与 TERM=dumb。
+COLOR=1
+if [ -n "${NO_COLOR:-}" ]; then
+    COLOR=0
+elif [ -n "${TERM:-}" ] && [ "${TERM}" = "dumb" ]; then
+    COLOR=0
+fi
+
+if [ "${COLOR}" -eq 1 ]; then
+    ESC=$(printf '\033')
+    CY="${ESC}[0;36m"
+    RD="${ESC}[0;31m"
+    GN="${ESC}[0;32m"
+    RS="${ESC}[0m"
+else
+    CY=""
+    RD=""
+    GN=""
+    RS=""
+fi
+
+# 系统名：Linux 读 /etc/os-release，macOS 用 sw_vers，最后 uname 兜底。
+OS_NAME=""
+if [ -r /etc/os-release ]; then
+    OS_NAME="$(awk -F= '/^PRETTY_NAME=/ { v = $2; gsub(/^"|"$/, "", v); print v; exit }' /etc/os-release 2>/dev/null || true)"
+fi
+if [ -z "${OS_NAME}" ] && command -v sw_vers >/dev/null 2>&1; then
+    OS_NAME="$(sw_vers -productName 2>/dev/null || echo macOS) $(sw_vers -productVersion 2>/dev/null || echo '')"
+fi
+if [ -z "${OS_NAME}" ]; then
+    OS_NAME="$(uname -srm 2>/dev/null || echo unknown)"
+fi
+
+printf '\n'
+printf '%s  --------- SENTINEL.T #%s%s ------------------------%s\n' "${CY}" "${BANNER_VERSION}" "${BANNER_TYPE}" "${RS}"
+printf '%s     :D %s%s\n' "${RD}" "${BANNER_TITLE}" "${RS}"
+printf '%s  -----------------------------------------------------------%s\n' "${CY}" "${RS}"
+printf '%s  * Running on Host: %s%s\n' "${GN}" "$(hostname)" "${RS}"
+printf '%s  * Date: %s%s\n' "${GN}" "$(date '+%Y-%m-%d %H:%M:%S')" "${RS}"
+printf '%s  * For: %s%s\n' "${GN}" "${BANNER_FOR}" "${RS}"
+printf '%s  * Contact: %s%s\n' "${GN}" "${BANNER_CONTACT}" "${RS}"
+printf '%s  * System: %s%s\n' "${GN}" "${OS_NAME}" "${RS}"
+printf '\n'
+printf '%s  WARNING: %s%s\n' "${RD}" "${BANNER_WARNING}" "${RS}"
+printf '%s  ----------------------------------------------------------------%s\n' "${RD}" "${RS}"
+printf '\n'

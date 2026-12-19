@@ -524,7 +524,11 @@ static void page_collect(FILE *out, const char *prog, lang_t lang)
         fprintf(out,
             "  macOS：只有 meta / disk / updates / git / lastlog 有对应实现，\n"
             "  其余采集器（reboot / fsck / backup / failed-units / cert / ssh-fail / cron）\n"
-            "  在 macOS 没有对应机制，恒为空，不会谎报\n");
+            "  在 macOS 没有对应机制，恒为空，不会谎报\n"
+            "  git 默认只扫 ~/Projects、~/Developer、~/src、~/Code；~/Desktop、\n"
+            "  ~/Documents、~/Downloads 受 TCC 保护默认跳过，设 MOTD_NOTICE_GIT_PROTECTED=1\n"
+            "  （并给 motdctl 授予完全磁盘访问权限）才扫\n"
+            "  整次采集超过 MOTD_NOTICE_COLLECT_TIMEOUT（默认 300 秒）会自行中止，下次重试\n");
 #endif
 
         print_heading(out, "什么时候手动跑:");
@@ -559,7 +563,12 @@ static void page_collect(FILE *out, const char *prog, lang_t lang)
     fprintf(out,
         "  macOS: only meta / disk / updates / git / lastlog are implemented;\n"
         "  the remaining collectors (reboot / fsck / backup / failed-units / cert /\n"
-        "  ssh-fail / cron) have no macOS equivalent and stay empty instead of lying\n");
+        "  ssh-fail / cron) have no macOS equivalent and stay empty instead of lying\n"
+        "  git only scans ~/Projects, ~/Developer, ~/src, ~/Code by default;\n"
+        "  ~/Desktop, ~/Documents and ~/Downloads are TCC-protected and skipped\n"
+        "  unless MOTD_NOTICE_GIT_PROTECTED=1 (and motdctl has Full Disk Access)\n"
+        "  a collect running longer than MOTD_NOTICE_COLLECT_TIMEOUT (default 300s)\n"
+        "  aborts itself and is retried on the next interval\n");
 #endif
 
     print_heading(out, "When to run it manually:");

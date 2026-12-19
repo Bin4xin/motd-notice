@@ -90,10 +90,12 @@ macOS 没有 `/etc/update-motd.d`、没有 systemd，PAM 里也没有 `pam_exec`
 | 角色 | Linux | macOS |
 |---|---|---|
 | 慢采集 | `motd-collect.timer`（systemd，root） | LaunchAgent `com.sentinel.motd-notice`（`RunAtLoad` + `StartInterval`） |
-| 快渲染 | `/etc/update-motd.d/45-notice` → `motdctl render` | `~/.zprofile` 钩子 → `motdctl render`（仅当 stdout 是 tty） |
+| 欢迎头部 | `/etc/update-motd.d/00-header` | `~/.local/bin/motd-header` |
+| 登录入口 | `/etc/update-motd.d/45-notice` → `motdctl render` | `~/.local/bin/motd-login`（header + render，仅当 stdout 是 tty） |
 | 二进制 | `/usr/local/bin/motdctl` | `~/.local/bin/motdctl` |
 | 状态 | `/run/motd-state` + `/var/lib/motd-notice` | `~/.local/state/motd-notice/{state,var}` |
 | 待办 | `/etc/motd-notice/todo.list` | `~/.config/motd-notice/todo.list` |
+| 横幅文案 | `/etc/motd-notice/banner.conf` | `~/.config/motd-notice/banner.conf` |
 
 ```sh
 make                      # 编译（需要 Xcode CLT 的 cc / make）
@@ -101,22 +103,29 @@ make                      # 编译（需要 Xcode CLT 的 cc / make）
 ./uninstall-darwin.sh     # 卸载；--purge 连同数据目录一起删
 ```
 
-安装顺序：装二进制 → 建目录 → 写 LaunchAgent → **先跑一次 `collect`**（放在
+安装顺序：装 `motdctl` / `motd-header` / `motd-login` → 建目录并落默认 `banner.conf`
+（**已存在则保留，不覆盖用户改过的**）→ 写 LaunchAgent → **先跑一次 `collect`**（放在
 `launchctl bootstrap` 之前，避免和 `RunAtLoad` 抢采集锁）→ 加载 LaunchAgent →
-备份 `~/.zprofile` 后追加钩子：
+备份 `~/.zprofile` 后写钩子（已有旧钩子会被整段替换，重复安装即升级）：
 
 ```sh
 # >>> motd-notice (sentinel) >>>
 export MOTD_NOTICE_STATE_DIR="…/.local/state/motd-notice/state"
 export MOTD_NOTICE_VAR_DIR="…/.local/state/motd-notice/var"
 export MOTD_NOTICE_TODO_DIR="…/.config/motd-notice"
-if [ -t 1 ] && [ -x "$HOME/.local/bin/motdctl" ]; then
-    "$HOME/.local/bin/motdctl" render 2>/dev/null
+if [ -t 1 ] && [ -x "$HOME/.local/bin/motd-login" ]; then
+    "$HOME/.local/bin/motd-login" 2>/dev/null
 fi
 # <<< motd-notice (sentinel) <<<
 ```
 
-参数：`--no-hook`（不改 `~/.zprofile`）、`--interval <秒>`（默认 900，最小 60）。
+`motd-login` 依次输出欢迎头部与通知面板，两段都读同一个 `banner.conf`：
+`BANNER_*` 决定头部文案，`BANNER_LANG="cn"|"eng"` 固定面板语言（与 Linux 的
+`45-notice` 同规则）。两个脚本**只解析赋值、不 source**，配置写坏也不会让横幅挂掉。
+
+参数：`--no-hook`（不改 `~/.zprofile`）、`--interval <秒>`（默认 900，最小 60）、
+`--scan-protected`（让 git 采集器也扫 `~/Desktop`/`~/Documents`/`~/Downloads`，
+**必须先**给 `~/.local/bin/motdctl` 授予「完全磁盘访问权限」，否则 collect 会卡住）。
 
 ### macOS 上的采集器覆盖范围
 
@@ -126,7 +135,7 @@ fi
 | `21-disk` | 与 Linux 相同（`statvfs`） |
 | `40-updates` | `softwareupdate -l`，按 `* Label:` 计数，行内含 `security` 记为安全更新；`brew outdated` 默认不采（真机实测 80s+ 且带 JSON API 噪声），需要时设 `MOTD_NOTICE_BREW=1` |
 | `42-lastlog` | 解析 `last` 文本输出（macOS 的 `utmpx` 里 `ut_host` 全空、也没有 `/var/log/wtmp`），只认带来源地址的行 |
-| `50-git` | `/Users/*/<repo>`，另外对 `~/Desktop`、`~/Documents`、`~/Projects`、`~/Developer`、`~/src`、`~/Code` 各多看一层 |
+| `50-git` | `/Users/*/<repo>`，另外对 `~/Projects`、`~/Developer`、`~/src`、`~/Code` 各多看一层；`~/Desktop`、`~/Documents`、`~/Downloads` 受 TCC 保护**默认跳过**，设 `MOTD_NOTICE_GIT_PROTECTED=1` 才扫 |
 | `10-reboot` `11-fsck` `20-backup` `30-failed-units` `31-cert-expiry` `41-ssh-fail` `51-cron` | macOS 没有对应机制，恒为空 —— **不会谎报**（`systemctl` 查不到时 `backup.present=0`） |
 
 ### 目录可以用环境变量覆盖
@@ -142,9 +151,19 @@ MOTD_NOTICE_STATE_DIR=/tmp/s MOTD_NOTICE_VAR_DIR=/tmp/v MOTD_NOTICE_TODO_DIR=/tm
 
 * **非登录 shell 不读 `~/.zprofile`**（例如 `ssh host motdctl list`）：要么自己 export
   上面三个变量，要么用 `zsh -l -c '…'`；
+* 头部 `* System:` 一行在 macOS 用 `sw_vers`（形如 `macOS 10.15.7`），Linux 仍读 `/etc/os-release`；
 * 每次采集要跑一次 `softwareupdate -l`（真机 15–30 秒），所以慢采集放在 LaunchAgent 里，
   登录路径只跑 `render`；
 * 采集锁最多等 10 秒：另一个 `collect` 正在跑时本次直接跳过（exit 0），不会互相挂死。
+* **`~/Desktop`、`~/Documents`、`~/Downloads` 默认不扫**：这三个目录受 macOS TCC 保护，
+  LaunchAgent（launchd 拉起、没有 GUI 会话）一旦碰它们，macOS 会弹授权框并把 `collect`
+  **卡在 `open()` 里不返回** —— 真机实测卡了十几分钟，tccd 日志：
+  `kTCCServiceSystemPolicyAllFiles does not allow prompting; returning denied`。
+  要扫就先给 `~/.local/bin/motdctl` 授予「完全磁盘访问权限」，再设
+  `MOTD_NOTICE_GIT_PROTECTED=1`（或安装时加 `--scan-protected`）；
+* **采集看门狗**：整次 `collect` 超过 `MOTD_NOTICE_COLLECT_TIMEOUT`（默认 300 秒）会自行
+  中止并 `exit 0`，下个间隔自动重试 —— 任何卡死（TCC 授权弹窗、失效的网络挂载、FIFO）
+  都不会让 LaunchAgent 永远挂着（真机实测：TCC 卡死的 collect 在超时后正常退出）。
 
 ## 命令
 

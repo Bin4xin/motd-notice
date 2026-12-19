@@ -6,6 +6,9 @@
 #
 #   --no-hook       不改 ~/.zprofile（只装采集，不装登录横幅）
 #   --interval <秒> LaunchAgent 采集间隔，默认 900（15 分钟），最小 60
+#   --scan-protected 让 git 采集器也扫 ~/Desktop、~/Documents、~/Downloads
+#                    （受 macOS TCC 保护：必须先给 ~/.local/bin/motdctl 授予
+#                     「完全磁盘访问权限」，否则 LaunchAgent 的 collect 会卡在授权上）
 #
 # 为什么和 Linux 版不一样：
 #   macOS 没有 /etc/update-motd.d、没有 systemd，PAM 里也没有 pam_exec / pam_motd，
@@ -18,6 +21,9 @@ set -eu
 SRC_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 BUILD_DIR="${SRC_DIR}/build"
 BIN_SRC="${BUILD_DIR}/motdctl"
+HEADER_SRC="${SRC_DIR}/files/motd-header"
+LOGIN_SRC="${SRC_DIR}/files/motd-login"
+BANNER_SRC="${SRC_DIR}/files/banner.conf"
 
 LABEL="com.sentinel.motd-notice"
 BINDIR="${HOME}/.local/bin"
@@ -35,6 +41,7 @@ HOOK_END="# <<< motd-notice (sentinel) <<<"
 
 INTERVAL=900
 WITH_HOOK=1
+SCAN_PROTECTED=0
 
 log()  { printf '[install-darwin] %s\n' "$*"; }
 warn() { printf '[install-darwin] 警告: %s\n' "$*" >&2; }
@@ -76,6 +83,7 @@ stop_agent() {
 while [ $# -gt 0 ]; do
     case "$1" in
         --no-hook)     WITH_HOOK=0; shift ;;
+        --scan-protected) SCAN_PROTECTED=1; shift ;;
         --interval)    [ $# -ge 2 ] || die "--interval 需要秒数"; INTERVAL="$2"; shift 2 ;;
         --interval=*)  INTERVAL="${1#--interval=}"; shift ;;
         *)             die "未知参数: $1" ;;
@@ -99,9 +107,31 @@ fi
 mkdir -p "${BINDIR}" "${STATE_DIR}" "${VAR_DIR}" "${TODO_DIR}" "${AGENT_DIR}"
 install -m 0755 "${BIN_SRC}" "${BIN_DST}"
 log "已安装 ${BIN_DST}"
+
+# 欢迎头部 + 登录入口（用户级，对应 Linux 的 00-header 与 45-notice）
+[ -f "${HEADER_SRC}" ] || die "缺少 ${HEADER_SRC}"
+[ -f "${LOGIN_SRC}" ]  || die "缺少 ${LOGIN_SRC}"
+install -m 0755 "${HEADER_SRC}" "${BINDIR}/motd-header"
+install -m 0755 "${LOGIN_SRC}"  "${BINDIR}/motd-login"
+log "已安装 ${BINDIR}/motd-header 与 ${BINDIR}/motd-login"
+
+# banner.conf：只在缺失时落一份默认文案，绝不覆盖用户改过的
+if [ -f "${TODO_DIR}/banner.conf" ]; then
+    log "保留已有的 ${TODO_DIR}/banner.conf"
+elif [ -f "${BANNER_SRC}" ]; then
+    install -m 0644 "${BANNER_SRC}" "${TODO_DIR}/banner.conf"
+    log "已安装 ${TODO_DIR}/banner.conf"
+fi
+
 [ -f "${TODO_FILE}" ] || : > "${TODO_FILE}"
 
 # ---------------------------------------------------------------- 3. LaunchAgent
+PLIST_PROTECTED_ENV=""
+if [ "${SCAN_PROTECTED}" -eq 1 ]; then
+    PLIST_PROTECTED_ENV="        <key>MOTD_NOTICE_GIT_PROTECTED</key>
+        <string>1</string>"
+    warn "已启用 TCC 保护目录扫描：请确认已给 ${BIN_DST} 授予「完全磁盘访问权限」，否则 collect 会卡住"
+fi
 cat > "${PLIST}" <<PLIST_EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -124,6 +154,7 @@ cat > "${PLIST}" <<PLIST_EOF
         <string>${VAR_DIR}</string>
         <key>MOTD_NOTICE_TODO_DIR</key>
         <string>${TODO_DIR}</string>
+${PLIST_PROTECTED_ENV}
     </dict>
     <key>RunAtLoad</key>
     <true/>
@@ -177,27 +208,37 @@ if [ "${WITH_HOOK}" -eq 1 ]; then
         cp -p "${ZPROFILE}" "${ZPROFILE}.bak.$(date +%Y%m%d-%H%M%S)"
     fi
     if [ -f "${ZPROFILE}" ] && grep -qF "${HOOK_BEGIN}" "${ZPROFILE}"; then
-        log "${ZPROFILE} 里已有登录钩子，跳过"
-    else
-        {
-            printf '\n%s\n' "${HOOK_BEGIN}"
-            printf '# 目录变量：登录 shell 一律导出，命令行里直接能用 motdctl add / list / done\n'
-            printf 'export MOTD_NOTICE_STATE_DIR="%s"\n' "${STATE_DIR}"
-            printf 'export MOTD_NOTICE_VAR_DIR="%s"\n' "${VAR_DIR}"
-            printf 'export MOTD_NOTICE_TODO_DIR="%s"\n' "${TODO_DIR}"
-            printf '# 登录横幅：只在交互终端渲染，避免污染脚本与管道输出\n'
-            printf 'if [ -t 1 ] && [ -x "%s" ]; then\n' "${BIN_DST}"
-            printf '    "%s" render 2>/dev/null\n' "${BIN_DST}"
-            printf 'fi\n'
-            printf '%s\n' "${HOOK_END}"
-        } >> "${ZPROFILE}"
-        log "已写入登录钩子 ${ZPROFILE}"
+        # 已有旧版钩子：先摘掉再写新版（升级路径）。
+        # 用 cat > 而不是 mv，保住原文件的权限与属主。
+        awk -v b="${HOOK_BEGIN}" -v e="${HOOK_END}" '
+            $0 == b { skip = 1; next }
+            $0 == e { skip = 0; next }
+            skip != 1 { print }
+        ' "${ZPROFILE}" > "${ZPROFILE}.new"
+        cat "${ZPROFILE}.new" > "${ZPROFILE}"
+        rm -f "${ZPROFILE}.new"
+        log "已替换 ${ZPROFILE} 里的旧登录钩子"
     fi
+    {
+        printf '\n%s\n' "${HOOK_BEGIN}"
+        printf '# 目录变量：登录 shell 一律导出，命令行里直接能用 motdctl add / list / done\n'
+        printf 'export MOTD_NOTICE_STATE_DIR="%s"\n' "${STATE_DIR}"
+        printf 'export MOTD_NOTICE_VAR_DIR="%s"\n' "${VAR_DIR}"
+        printf 'export MOTD_NOTICE_TODO_DIR="%s"\n' "${TODO_DIR}"
+        printf '# 登录横幅（欢迎头部 + 通知面板）：只在交互终端输出，避免污染脚本与管道\n'
+        printf 'if [ -t 1 ] && [ -x "%s" ]; then\n' "${BINDIR}/motd-login"
+        printf '    "%s" 2>/dev/null\n' "${BINDIR}/motd-login"
+        printf 'fi\n'
+        printf '%s\n' "${HOOK_END}"
+    } >> "${ZPROFILE}"
+    log "已写入登录钩子 ${ZPROFILE}"
 else
     log "（--no-hook）不修改 ${ZPROFILE}"
 fi
 
 log "安装完成。"
-log "  立即看横幅：  MOTD_NOTICE_STATE_DIR=${STATE_DIR} MOTD_NOTICE_VAR_DIR=${VAR_DIR} MOTD_NOTICE_TODO_DIR=${TODO_DIR} ${BIN_DST} show"
+log "  立即看横幅：  ${BINDIR}/motd-login（欢迎头部 + 通知面板）"
+log "  git 采集：    默认只扫 ~/Projects、~/Developer、~/src、~/Code（~/Desktop 等受 TCC 保护，默认跳过）"
+log "  改欢迎文案：  ${TODO_DIR}/banner.conf（改完重新登录即可；BANNER_LANG=cn|eng 可固定面板语言）"
 log "  添加待办：    ${BIN_DST} add 2026-12-20 H \"描述\"（登录后已自动导出目录变量）"
 log "  卸载：        ${SRC_DIR}/uninstall-darwin.sh"
