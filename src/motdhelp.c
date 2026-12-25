@@ -260,8 +260,6 @@ static void page_add(FILE *out, const char *prog, lang_t lang)
             "  手工编辑 todo.list 时才需要把 | 写成 \\|、把 \\ 写成 \\\\\n"
             "  落盘后的样子（人类可读，可直接改）:\n"
             "      2026-12-20 | H | 整理备份配置\n");
-        fprintf(out,
-            "  描述的第一个字段不能恰好是 H、M 或 L：解析时会把它当成优先级字段吃掉，add 直接拒绝\n");
 
         print_heading(out, "示例:");
         fprintf(out,
@@ -330,8 +328,6 @@ static void page_add(FILE *out, const char *prog, lang_t lang)
         "  Only when hand-editing todo.list do you need \\| for a pipe and \\\\ for a backslash\n"
         "  What it looks like on disk (readable, directly editable):\n"
         "      2026-12-20 | H | tidy up the backup config\n");
-    fprintf(out,
-        "  The first field of the description must not be exactly H, M or L: parsing would eat it as a priority field, so add rejects it\n");
 
     print_heading(out, "Examples:");
     fprintf(out,
