@@ -2678,6 +2678,8 @@ static int prio_of(const char *s)
  * 解析一行待办。
  * 格式：YYYY-MM-DD | H|M|L | 描述
  * 优先级字段允许写成 H、M、L 或 H|M|L；描述中的竖线必须转义为 \|。
+ * 最后一个字段永远归描述：优先级字段只在倒数第二个字段之前连续识别，
+ * 所以描述不会被吃空，add 写进去的内容一定能原样读回来。
  */
 static bool parse_todo_line(const char *line, todo_t *t)
 {
@@ -2712,9 +2714,14 @@ static bool parse_todo_line(const char *line, todo_t *t)
     t->mon = m;
     t->day = d;
 
+    /*
+     * 优先级字段从 idx = 1 开始连续吃，但最后一个字段永远留给描述：
+     * 「date | H | M | 描述」与「date | H|M|L | 描述」照旧只认第一个优先级，
+     * 描述不会被吃空 —— add 写进去的内容一定能原样读回来，查询也不会出现空描述。
+     */
     idx = 1;
     t->prio = -1;
-    while (idx < nf) {
+    while (idx + 1 < nf) {
         char *f = trim_dup(fields[idx]);
         int p = f ? prio_of(f) : -1;
         free(f);
@@ -2751,8 +2758,9 @@ static bool parse_todo_line(const char *line, todo_t *t)
         }
 
         /*
-         * 描述可能一个字节都没有（日期后面全是优先级字段），此时 desc.data 仍是 NULL；
-         * 旧代码无条件写 desc.data[end] = '\0'，等于往空指针写 —— 必须先判空。
+         * 最后一个字段永远归描述，所以这里至少有一个字段；只有 sb_append 在内存不足时
+         * 失败才会让 desc.data 留 NULL —— 旧代码无条件写 desc.data[end] = '\0'，
+         * 等于往空指针写，必须先判空。
          */
         sb_init(&clean);
         if (desc.data) {
@@ -3979,36 +3987,6 @@ static int cmd_add(int argc, char **argv)
     sb_init(&esc);
     escape_field(desc.data, &esc);
     sb_free(&desc);
-
-    /*
-     * 写入前自检：parse_todo_line 允许「date | H | M | 描述」这种多个优先级字段，
-     * 会把描述开头那些恰好是 H/M/L 的字段当成优先级吃掉。add 落盘的是
-     * 「date | 优先级 | 描述」，所以描述的第一个字段只要恰好是 H/M/L，
-     * 写进去之后就读不回来（丢字段，甚至整条描述变空）—— 直接拒绝，不静默丢数据。
-     * 判断复用解析器同一套 split_escaped / trim_dup / prio_of，规则不会走偏。
-     */
-    {
-        char *fields[2];
-        size_t nf = split_escaped(esc.data ? esc.data : "", fields, 2);
-
-        if (nf > 0) {
-            char *f = trim_dup(fields[0]);
-            int eaten = f ? prio_of(f) : -1;
-
-            if (eaten >= 0) {
-                motdhelp_msg(stderr, PROG,
-                    "描述的第一个字段不能恰好是 H、M 或 L（会被当成优先级字段吃掉）：%s",
-                    "the first field of the description must not be exactly H, M or L (it would be eaten as a priority field): %s",
-                    f ? f : "");
-                free(f);
-                free_fields(fields, nf);
-                sb_free(&esc);
-                return 2;
-            }
-            free(f);
-            free_fields(fields, nf);
-        }
-    }
 
     if (!mkdir_p(TODO_DIR, 0755)) {
         motdhelp_msg(stderr, PROG, "无法创建目录 %s: %s", "cannot create directory %s: %s", TODO_DIR, strerror(errno));
