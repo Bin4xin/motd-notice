@@ -6,7 +6,8 @@
 #   make check                            等价于跑这个脚本
 #
 # 全部用例都不写系统文件:
-#   - add 只跑到「日期 / 优先级非法」或「缺参数」为止，不会写 todo.list;
+#   - add 只跑到「日期 / 优先级非法」「描述为空」「描述首字段恰好是 H|M|L」或「缺参数」
+#     为止，不会写 todo.list（回归用例把 MOTD_NOTICE_TODO_DIR 指到临时目录）;
 #   - done 只用非法序号，不读也不删;
 #   - render 只在非 root 下跑（root 下它会更新 last-seen）。
 # 写入路径（add / done / list 真落盘）由 tests/e2e-root.sh 覆盖。
@@ -161,7 +162,7 @@ expect "show（MOTD_NOTICE_LANG=cn 压过 locale）：中文横幅" 0 out "+（"
 runenv NO_COLOR=1 LANG=zh_CN.UTF-8 MOTD_NOTICE_LANG=eng -- show
 expect "show（MOTD_NOTICE_LANG=eng 压过 locale）：英文横幅" 0 out "+(" "-（" "-下次计划" "-上次登录" "~err"
 
-runenv NO_COLOR=1 LANG=zh_CN.UTF-8 MOTD_NOTICE_LANG=bogus -- show
+runenv NO_COLOR=1 LC_ALL= LC_MESSAGES= LANG=zh_CN.UTF-8 MOTD_NOTICE_LANG=bogus -- show
 expect "show（MOTD_NOTICE_LANG 非法值）：忽略并按 locale 走" 0 out "+（" "-everything else is fine" "~err"
 
 runenv NO_COLOR=1 LANG=en_US.UTF-8 MOTD_NOTICE_LANG=cn -- show -l eng
@@ -169,6 +170,52 @@ expect "show（-l eng 压过 MOTD_NOTICE_LANG）：英文横幅" 0 out "+(" "-�
 
 runenv NO_COLOR=1 LANG=en_US.UTF-8 MOTD_NOTICE_LANG=eng -- show -l cn
 expect "show（-l cn 压过 MOTD_NOTICE_LANG）：中文横幅" 0 out "+（" "-everything else is fine" "-next run" "~err"
+
+# ---- 待办解析回归（描述不得被当成优先级字段）----------------------
+# 旧实现只看首字符识别优先级：描述只要以 h/m/l 开头就被当成优先级吃掉；
+# 剩下的字段全是优先级时描述缓冲区从未分配，desc.data[end] = '\0' 直接写空指针
+# （SIGSEGV，退出码 139）。用 MOTD_NOTICE_TODO_DIR 指到临时目录，保持不写系统文件。
+RTODO="$TMP/todo-regress"
+RADD="$TMP/todo-add"
+mkdir -p "$RTODO" "$RADD"
+{
+    printf '%s\n' '2026-12-25 | M | header for bin4xin.github.io: only home and doc work in mobile display'
+    printf '%s\n' '2026-12-20 | M | H'
+    printf '%s\n' '2026-12-21 | H | M | 多优先级字段（第一个生效）'
+    printf '%s\n' '2026-12-22 | L | 含 \| 与 ` 与 <b> 的描述'
+} > "$RTODO/todo.list"
+
+# runenv 的 VAR=VAL 不支持带空格的值，这里要传路径，自己包一层
+runtodo() {
+    MOTD_NOTICE_TODO_DIR="$RTODO" "$BIN" "$@" >"$TMP/out" 2>"$TMP/err"
+    rc=$?
+}
+
+runadd() {
+    MOTD_NOTICE_TODO_DIR="$RADD" "$BIN" "$@" >"$TMP/out" 2>"$TMP/err"
+    rc=$?
+}
+
+runtodo list
+expect "list：描述首字段以 h 开头不被当成优先级（崩溃回归）" 0 out \
+    "+header for bin4xin.github.io: only home and doc work in mobile display" "~err"
+
+runtodo list -l eng
+expect "list：只有优先级字段 / 多个优先级字段 / 转义竖线（崩溃回归）" 0 out \
+    "+2026-12-20" "+多优先级字段（第一个生效）" "+含 | 与" "-malformed" "-格式损坏" "~err"
+
+runtodo show
+expect "show：同一份清单不崩（崩溃回归）" 0 out "~err"
+
+runadd add 2026-12-20 M H
+expect "add：描述首字段恰好是 H 时拒绝" 2 err \
+    "+描述的第一个字段不能恰好是 H、M 或 L" \
+    "+the first field of the description must not be exactly H, M or L" "~out"
+if [ -e "$RADD/todo.list" ]; then
+    bad "add：拒绝时不落盘" "$RADD/todo.list 被创建了"
+else
+    ok "add：拒绝时不落盘"
+fi
 
 if [ "$(id -u)" -ne 0 ]; then
     run render
