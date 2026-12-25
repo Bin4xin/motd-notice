@@ -3980,6 +3980,36 @@ static int cmd_add(int argc, char **argv)
     escape_field(desc.data, &esc);
     sb_free(&desc);
 
+    /*
+     * 写入前自检：parse_todo_line 允许「date | H | M | 描述」这种多个优先级字段，
+     * 会把描述开头那些恰好是 H/M/L 的字段当成优先级吃掉。add 落盘的是
+     * 「date | 优先级 | 描述」，所以描述的第一个字段只要恰好是 H/M/L，
+     * 写进去之后就读不回来（丢字段，甚至整条描述变空）—— 直接拒绝，不静默丢数据。
+     * 判断复用解析器同一套 split_escaped / trim_dup / prio_of，规则不会走偏。
+     */
+    {
+        char *fields[2];
+        size_t nf = split_escaped(esc.data ? esc.data : "", fields, 2);
+
+        if (nf > 0) {
+            char *f = trim_dup(fields[0]);
+            int eaten = f ? prio_of(f) : -1;
+
+            if (eaten >= 0) {
+                motdhelp_msg(stderr, PROG,
+                    "描述的第一个字段不能恰好是 H、M 或 L（会被当成优先级字段吃掉）：%s",
+                    "the first field of the description must not be exactly H, M or L (it would be eaten as a priority field): %s",
+                    f ? f : "");
+                free(f);
+                free_fields(fields, nf);
+                sb_free(&esc);
+                return 2;
+            }
+            free(f);
+            free_fields(fields, nf);
+        }
+    }
+
     if (!mkdir_p(TODO_DIR, 0755)) {
         motdhelp_msg(stderr, PROG, "无法创建目录 %s: %s", "cannot create directory %s: %s", TODO_DIR, strerror(errno));
         sb_free(&esc);
